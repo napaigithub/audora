@@ -1,4 +1,5 @@
 import os
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -9,6 +10,8 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication
 
 from audora.audio import save_wav
+from audora.play.output import FakeOutput
+from audora.stream.tweaks import Tweaks
 from audora.ui.controller import AppController
 from audora.ui.main_window import MainWindow
 from signals import fake_song
@@ -24,6 +27,36 @@ def _settle(qapp, window):
     if window.worker_thread is not None:
         window.worker_thread.wait(60000)
     qapp.processEvents()
+
+
+def _pump(qapp, seconds=5.0, until=None):
+    """Let the window's timers and background threads run; True once `until()` holds."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        qapp.processEvents()
+        if until is not None and until():
+            return True
+        time.sleep(0.01)
+    return until() if until is not None else True
+
+
+def _fake_factory(sr, channels):
+    return FakeOutput(sr, channels), None
+
+
+def _track(tmp_path, seconds=6.0, name="live.wav"):
+    path = tmp_path / name
+    save_wav(fake_song(seconds, seed=21), path)
+    return path
+
+
+@pytest.fixture
+def live(qapp, tmp_path):
+    w = MainWindow(AppController(), output_factory=_fake_factory)
+    w.add_paths([_track(tmp_path)])
+    _settle(qapp, w)
+    yield w
+    w.close()
 
 
 @pytest.fixture
@@ -72,19 +105,6 @@ def test_adding_files_master_and_export(qapp, window, tmp_path):
     assert [p.name for p in written] == ["song_audora.wav"]
 
 
-def test_preview_toggle_does_not_crash_without_audio(qapp, window, tmp_path):
-    good = tmp_path / "song.wav"
-    save_wav(fake_song(3.0), good)
-    window.add_paths([good])
-    _settle(qapp, window)
-    window.start_mastering()
-    _settle(qapp, window)
-    window.track_list.setCurrentRow(0)
-    window.preview_button.setChecked(True)
-    window.preview_button.setChecked(False)
-    assert window.preview_label.text() in {"Original", "Mastered", "Preview unavailable"}
-
-
 def test_reference_can_be_set_and_cleared(window, tmp_path):
     ref = tmp_path / "my ref.wav"
     save_wav(fake_song(4.0, seed=3), ref)
@@ -112,7 +132,7 @@ def test_controls_are_locked_while_a_job_runs(qapp, window, tmp_path):
     save_wav(fake_song(3.0), good)
     window.add_paths([good])
     locked = [window.style_buttons["Warm"], window.target_combo, window.reference_button,
-              window.master_button, window.export_wav_button, window.export_mp3_button, window.preview_button]
+              window.master_button, window.export_wav_button, window.export_mp3_button, window.play_button]
     assert not any(w.isEnabled() for w in locked)            # adding (analysis) is itself a running job
     _settle(qapp, window)
     assert window.style_buttons["Warm"].isEnabled() and window.target_combo.isEnabled()
@@ -141,4 +161,128 @@ def test_closing_while_mastering_does_not_crash(tmp_path):
     """)
     run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stderr[-400:]
+    assert "closed cleanly" in run.stdout
+
+
+def test_play_prepares_then_plays(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    assert live.player is not None and live.player.state == "playing"
+    assert live.panel.bypass_button.isEnabled()
+
+
+def test_controls_locked_while_preparing_and_released_after(qapp, live):
+    live.play_current()
+    assert not live.panel.isEnabled() and not live.play_button.isEnabled()
+    _settle(qapp, live)
+    assert live.panel.isEnabled() and live.play_button.isEnabled()
+
+
+def test_no_audio_device_keeps_export_working(qapp, tmp_path):
+    w = MainWindow(AppController(), output_factory=lambda sr, ch: (None, "No audio output device was found"))
+    try:
+        w.add_paths([_track(tmp_path)])
+        _settle(qapp, w)
+        w.play_current()
+        _settle(qapp, w)
+        assert "No audio output device was found" in w.audio_message.text()
+        assert w.player is None and not w.play_button.isEnabled()
+        w.start_mastering()
+        _settle(qapp, w)
+        assert len(w.export("wav", tmp_path / "out")) == 1
+    finally:
+        w.close()
+
+
+def test_a_knob_reaches_the_player_and_the_controller(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    seen = []
+    original = live.player.set_tweaks
+    live.player.set_tweaks = lambda t, prepared=None: (seen.append((t, prepared)), original(t, prepared))[1]
+    live.panel.knob("presence_db").emit_value(2.0)
+    assert seen[0][0].presence_db == 2.0 and seen[0][1] is None
+    assert live.controller.items[0].tweaks.presence_db == 2.0
+
+
+def test_knobs_change_the_track_even_when_nothing_is_playing(live):
+    live.panel.knob("eq_high_db").emit_value(3.0)
+    assert live.controller.items[0].tweaks.eq_high_db == 3.0 and live.player is None
+
+
+def test_undo_restores_the_knobs_and_the_sound(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    seen = []
+    original = live.player.set_tweaks
+    live.player.set_tweaks = lambda t, prepared=None: (seen.append(t), original(t, prepared))[1]
+    live.panel.gestureStarted.emit()
+    live.panel.knob("presence_db").emit_value(2.0)
+    live.panel.knob("presence_db").emit_value(3.0)
+    live.panel.gestureEnded.emit()
+    assert live.panel.undo_button.isEnabled()
+    live.panel.undo_button.click()
+    assert live.panel.knob("presence_db").value() == 0.0
+    assert live.controller.items[0].tweaks == Tweaks() and seen[-1] == Tweaks()
+    live.panel.redo_button.click()
+    assert live.controller.items[0].tweaks == Tweaks(presence_db=3.0)
+
+
+def test_changing_style_stops_playback(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    live.style_buttons["Open"].click()
+    assert live.player is None
+
+
+def test_refresh_is_debounced_and_the_latest_wins(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    calls, applied = [], []
+    real_refresh = live.controller.refresh
+    live.controller.refresh = lambda index, tweaks, seconds=60.0: (calls.append((tweaks, seconds)), real_refresh(index, tweaks, seconds))[1]
+    original = live.player.set_tweaks
+    live.player.set_tweaks = lambda t, prepared=None: (applied.append((t, prepared)), original(t, prepared))[1]
+    start = time.time()
+    for v in (1.0, 2.0, 3.0):
+        live.panel.knob("presence_db").emit_value(v)
+    assert _pump(qapp, 6.0, lambda: any(p is not None for _, p in applied))
+    assert time.time() - start < 3.5
+    assert [t.presence_db for t, _ in calls] == [3.0] * len(calls) and len(calls) >= 1
+    assert all(t.presence_db == 3.0 for t, p in applied if p is not None)
+
+
+def test_transport_seek_and_time_label(qapp, live):
+    live.play_current()
+    _settle(qapp, live)
+    live.seek_fraction(0.5)
+    live._tick()
+    assert abs(live.player.position_s - 3.0) < 0.1
+    assert "0:03" in live.time_label.text() and "0:06" in live.time_label.text()
+
+
+def test_closing_during_playback_is_clean(tmp_path):
+    import subprocess, sys, textwrap
+    song = tmp_path / "long.wav"
+    save_wav(fake_song(20.0), song)
+    script = textwrap.dedent(f"""
+        import os, time
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6.QtWidgets import QApplication
+        from audora.play.output import FakeOutput
+        from audora.ui.controller import AppController
+        from audora.ui.main_window import MainWindow
+        app = QApplication([])
+        w = MainWindow(AppController(), output_factory=lambda sr, ch: (FakeOutput(sr, ch), None))
+        w.add_paths([r"{song}"])
+        w.worker_thread.wait(60000); app.processEvents()
+        w.play_current()
+        w.worker_thread.wait(60000); app.processEvents()
+        assert w.player is not None and w.player.state == "playing"
+        w.panel.knob("presence_db").emit_value(2.0)            # a refresh thread may be running
+        w.close()
+        print("closed cleanly")
+    """)
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stderr[-500:]
     assert "closed cleanly" in run.stdout
