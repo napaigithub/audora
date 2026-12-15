@@ -60,3 +60,25 @@ def test_lra_flat_vs_stepped():
     stepped[stepped.shape[0] // 2:] *= 10 ** (10 / 20)
     lra = loudness_range_lu(flat.replace(stepped))
     assert 8.0 < lra < 12.0
+
+
+def test_true_peak_detector_designs_its_filter_once(monkeypatch):
+    """The limiter asks for the true-peak envelope of every block: a new FIR design per call was ~8% of the chain."""
+    import audora.loudness as L
+    import scipy.signal._signaltools as st
+    calls = []
+    real = st.firwin
+    monkeypatch.setattr(st, "firwin", lambda *a, **k: calls.append(1) or real(*a, **k))
+    x = np.random.default_rng(0).standard_normal((4096, 2)) * 0.1
+    for _ in range(5):
+        L.true_peak_envelope(x)
+    assert not calls
+
+
+def test_true_peak_of_a_long_file_matches_the_chunk_by_chunk_result():
+    """Long files are measured on several threads; the answer must not depend on how that is split up."""
+    rng = np.random.default_rng(3)
+    x = (rng.standard_normal((loudness._TP_CHUNK * 3 + 777, 2)) * 0.1).astype(np.float32)
+    x[loudness._TP_CHUNK * 2 + 5, 1] = 0.9                               # the peak sits in the third chunk
+    expected = max(float(np.abs(x).max()), *(float(m.max()) for _, _, m in loudness._oversampled_chunks(x)))
+    assert loudness.true_peak_dbtp(Audio(x, 48000)) == pytest.approx(20 * math.log10(expected), abs=1e-9)

@@ -1,18 +1,26 @@
-"""The AUDORA window: drop tracks, pick a style and loudness, master, compare, export."""
+"""The AUDORA window: drop tracks, play them through the live mastering chain, turn the knobs, export."""
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout,
                                QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar,
-                               QPushButton, QRadioButton, QVBoxLayout, QWidget)
+                               QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 
-from audora.audio import mp3_supported, save_wav
+from audora.audio import load_audio, mp3_supported
+from audora.play.output import AudioOutput, open_output
+from audora.play.player import LivePlayer
 from audora.styles import TARGETS
 from audora.ui.controller import AppController, TrackItem
+from audora.ui.panel import ControlPanel
+
+QUICK_REFRESH_MS = 150          # after the last knob move: estimate the loudness change from 10 s
+SETTLE_REFRESH_MS = 700         # and then from the full 60 s, which is more accurate
+TICK_MS = 50                    # meters, spectrum and position update at 20 Hz
 
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac"}
 STYLE_LABELS = ("Warm", "Balanced", "Open")
@@ -77,18 +85,32 @@ class _Job(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, controller: AppController) -> None:
+    refreshed = Signal(int, int, object)          # generation, track index, PreparedTrack
+
+    def __init__(self, controller: AppController,
+                 output_factory: Callable[[int, int], tuple[AudioOutput | None, str | None]] = open_output) -> None:
         super().__init__()
         self.controller = controller
+        self.output_factory = output_factory
         self.worker_thread: QThread | None = None
         self._worker: _Job | None = None
         self._busy = False
         self._on_done = None
-        self._player = None
-        self._audio_out = None
-        self._preview_files: dict[str, Path] = {}
+        self.player: LivePlayer | None = None
+        self._player_index: int | None = None
+        self._staged: tuple | None = None
+        self._prepare_error: str | None = None
+        self._no_audio = False
+        self._refresh_gen = 0
+        self._tick_timer = QTimer(self)
+        self._tick_timer.timeout.connect(self._tick)
+        self._quick_timer, self._settle_timer = QTimer(self), QTimer(self)
+        for timer, seconds in ((self._quick_timer, 10.0), (self._settle_timer, 60.0)):
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda seconds=seconds: self._run_refresh(seconds))
+        self.refreshed.connect(self._on_refreshed)
         self.setWindowTitle("AUDORA")
-        self.resize(760, 640)
+        self.resize(1000, 900)
         self.setStyleSheet(STYLESHEET)
         self._build()
 
@@ -105,7 +127,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.add_button, alignment=Qt.AlignLeft)
 
         self.track_list = QListWidget()
-        self.track_list.currentRowChanged.connect(lambda _row: self._show_selection())
+        self.track_list.currentRowChanged.connect(self._on_row_changed)
         layout.addWidget(self.track_list, stretch=1)
 
         style_row = QHBoxLayout()
@@ -160,18 +182,33 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self.progress_bar, stretch=1)
         layout.addLayout(action_row)
 
-        preview_row = QHBoxLayout()
-        self.preview_button = QPushButton("Preview A/B")
-        self.preview_button.setCheckable(True)
-        self.preview_button.toggled.connect(self._toggle_preview)
-        self.ab_button = QPushButton("Switch A/B")
-        self.ab_button.clicked.connect(self._switch_ab)
-        self.preview_label = QLabel("Original")
-        preview_row.addWidget(self.preview_button)
-        preview_row.addWidget(self.ab_button)
-        preview_row.addWidget(self.preview_label)
-        preview_row.addStretch()
-        layout.addLayout(preview_row)
+        transport = QHBoxLayout()
+        self.play_button = QPushButton("▶ Play")
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(self.play_current)
+        self.position_slider = QSlider(Qt.Horizontal)
+        self.position_slider.setRange(0, 1000)
+        self.position_slider.sliderReleased.connect(lambda: self.seek_fraction(self.position_slider.value() / 1000))
+        self.time_label = QLabel("0:00 / 0:00")
+        transport.addWidget(self.play_button)
+        transport.addWidget(self.position_slider, stretch=1)
+        transport.addWidget(self.time_label)
+        layout.addLayout(transport)
+        self.audio_message = QLabel("")
+        self.audio_message.setWordWrap(True)
+        layout.addWidget(self.audio_message)
+
+        self.panel = ControlPanel()
+        self.panel.set_enabled_for_playback(False)
+        self.panel.tweaksChanged.connect(self._on_tweaks_changed)
+        self.panel.gestureStarted.connect(lambda: self._with_index(self.controller.begin_gesture))
+        self.panel.gestureEnded.connect(lambda: self._with_index(self.controller.end_gesture))
+        self.panel.undoRequested.connect(lambda: self._history_step(self.controller.undo))
+        self.panel.redoRequested.connect(lambda: self._history_step(self.controller.redo))
+        self.panel.resetRequested.connect(lambda: self._history_step(self.controller.reset_tweaks))
+        self.panel.bypassToggled.connect(lambda on: self.player and self.player.set_bypass(on))
+        self.panel.gainMatchToggled.connect(lambda on: self.player and self.player.set_gain_match(on))
+        layout.addWidget(self.panel, stretch=2)
 
         self.readout = QLabel("")
         self.warnings_label = QLabel("")
@@ -196,14 +233,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Drop one or more Suno tracks to begin")
         self._lockable = [self.add_button, *self.style_buttons.values(), self.target_combo, self.custom_target,
                           self.reference_button, self.clear_reference_button, self.master_button,
-                          self.preview_button, self.ab_button, self.export_wav_button, self.export_mp3_button]
+                          self.play_button, self.position_slider, self.export_wav_button, self.export_mp3_button]
 
     # -- background jobs: the window stays responsive and nothing can be changed mid-run ----------
     def _set_locked(self, locked: bool) -> None:
         self.drop_zone.setAcceptDrops(not locked)
         for widget in self._lockable:
             widget.setEnabled(not locked)
+        self.panel.setEnabled(not locked)
         if not locked:
+            self._update_transport()
             self.custom_target.setEnabled(self.target_combo.currentIndex() >= len(TARGET_CHOICES))
             self.clear_reference_button.setEnabled(self.controller.reference_name is not None)
             self.export_mp3_button.setEnabled(bool(mp3_supported() or shutil.which("ffmpeg")))
@@ -263,6 +302,7 @@ class MainWindow(QMainWindow):
             self.set_reference(Path(name))
 
     def set_reference(self, path: Path | None) -> None:
+        self.stop_playback()
         try:
             self.controller.set_reference(path)
         except ValueError as exc:
@@ -274,6 +314,7 @@ class MainWindow(QMainWindow):
         self._refresh_list()
 
     def _set_style(self, name: str) -> None:
+        self.stop_playback()
         self.controller.set_style(name)
         self._refresh_list()
 
@@ -281,7 +322,9 @@ class MainWindow(QMainWindow):
         index = self.target_combo.currentIndex()
         custom = index >= len(TARGET_CHOICES)
         self.custom_target.setEnabled(custom)
+        self.stop_playback()
         self.controller.set_target(self.custom_target.value() if custom else TARGET_CHOICES[index][1])
+        self.panel.set_default_loudness(self.controller.settings.target_lufs)
         self._refresh_list()
 
     # -- list and readout ------------------------------------------------------------------
@@ -328,8 +371,7 @@ class MainWindow(QMainWindow):
     def start_mastering(self) -> None:
         if self._busy:
             return
-        self._stop_preview()
-        self.preview_button.setChecked(False)
+        self.stop_playback()
         self.statusBar().showMessage("Mastering…")
         self._start_job(lambda progress: self.controller.master_all(progress), self._on_mastered)
 
@@ -338,62 +380,177 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(done)
 
     def _on_mastered(self) -> None:
-        self.statusBar().showMessage("Done. Preview with A/B, then export.")
+        self.statusBar().showMessage("Done. Press Play to listen, or export.")
         self._refresh_list()
 
-    # -- A/B preview -----------------------------------------------------------------------
-    def _ensure_player(self) -> bool:
-        if self._player is not None:
-            return True
-        try:
-            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-            self._player = QMediaPlayer(self)
-            self._audio_out = QAudioOutput(self)
-            self._player.setAudioOutput(self._audio_out)
-            return True
-        except Exception:
-            self._player = None
-            return False
-
-    def _toggle_preview(self, on: bool) -> None:
-        if not on:
-            self._stop_preview()
-            return
+    # -- live playback -------------------------------------------------------------------------
+    def _current_index(self) -> int | None:
         row = self.track_list.currentRow()
-        item = self._selected()
-        if item is None or item.mastered_path is None or not self._ensure_player():
-            self.preview_label.setText("Preview unavailable")
-            self.preview_button.blockSignals(True)
-            self.preview_button.setChecked(False)
-            self.preview_button.blockSignals(False)
+        return row if 0 <= row < len(self.controller.items) else None
+
+    def _with_index(self, fn) -> None:
+        index = self._current_index()
+        if index is not None:
+            fn(index)
+
+    def _on_row_changed(self, row: int) -> None:
+        if self.player is not None and row != self._player_index:
+            self.stop_playback()
+        self._no_audio = False
+        index = self._current_index()
+        if index is not None:
+            item = self.controller.items[index]
+            self.panel.set_default_loudness(self.controller.settings.target_lufs)
+            self.panel.set_tweaks(item.tweaks)
+            self.panel.set_history_state(item.history.can_undo, item.history.can_redo)
+        self._show_selection()
+        self._update_transport()
+
+    def _update_transport(self) -> None:
+        index = self._current_index()
+        usable = index is not None and self.controller.items[index].analysis is not None
+        self.play_button.setEnabled(bool(usable) and not self._busy and not self._no_audio)
+        playing = self.player is not None and self.player.state == "playing"
+        self.play_button.setText("⏸ Pause" if playing else "▶ Play")
+
+    def play_current(self) -> None:
+        index = self._current_index()
+        if index is None or self.controller.items[index].analysis is None:
+            self.statusBar().showMessage("Select a track that loaded correctly first.")
             return
+        if self.player is not None and self._player_index == index:
+            if self.player.state == "playing":
+                self.player.pause()
+            else:
+                self.player.play()
+            self._update_transport()
+            return
+        self.stop_playback()
+        self._staged, self._prepare_error = None, None
+        item = self.controller.items[index]
+
+        def work(progress) -> None:
+            try:
+                self._staged = (index, self.controller.prepare(index, progress), load_audio(item.path))
+            except Exception as exc:
+                self._prepare_error = str(exc) or type(exc).__name__
+
+        self.statusBar().showMessage("Preparing the track…")
+        self._start_job(work, self._on_prepared)
+
+    def _on_prepared(self) -> None:
+        staged, self._staged = self._staged, None
+        if staged is None:
+            self.audio_message.setText(f"Could not prepare the track: {self._prepare_error}")
+            return
+        index, prepared, audio = staged
+        if index != self._current_index():
+            return                                   # the selection moved on while preparing
+        output, message = self.output_factory(prepared.plan.sr, prepared.plan.channels)
+        if output is None:
+            self._no_audio = True
+            self.audio_message.setText(f"Live playback unavailable: {message}. You can still master and export.")
+            self._update_transport()
+            return
+        item = self.controller.items[index]
+        self.audio_message.setText("")
         try:
-            original, mastered = self.controller.preview_pair(row)
-            for name, audio in (("Original", original), ("Mastered", mastered)):
-                path = self.controller.spill_dir / f"preview-{name.lower()}.wav"
-                save_wav(audio, path, subtype="PCM_16")
-                self._preview_files[name] = path
-        except Exception as exc:
-            self.warnings_label.setText(f"Preview failed: {exc}")
-            self.preview_label.setText("Preview unavailable")
+            self.player = LivePlayer(audio, prepared, output)
+        except Exception as exc:                     # a device that exists but will not open
+            self.player = None
+            self._no_audio = True
+            self.audio_message.setText(f"Live playback unavailable: The audio output could not be opened: {exc}. "
+                                       "You can still master and export.")
+            self.statusBar().showMessage("")
+            self._update_transport()
             return
-        self._play("Mastered", 0)
+        self._player_index = index
+        self.panel.set_default_loudness(self.controller.settings.target_lufs)
+        self.panel.set_tweaks(item.tweaks)
+        self.panel.set_enabled_for_playback(True)
+        self.player.play()
+        self._tick_timer.start(TICK_MS)
+        self._update_transport()
+        self.statusBar().showMessage("Playing. Move any knob while it plays.")
 
-    def _play(self, which: str, position_ms: int) -> None:
-        self._player.setSource(QUrl.fromLocalFile(str(self._preview_files[which])))
-        self._player.setPosition(position_ms)
-        self._player.play()
-        self.preview_label.setText(which)
+    def stop_playback(self) -> None:
+        self._tick_timer.stop()
+        self._quick_timer.stop()
+        self._settle_timer.stop()
+        self._refresh_gen += 1                       # any refresh still running is now stale
+        player, self.player, self._player_index = self.player, None, None
+        if player is not None:
+            player.close()
+        self.panel.set_enabled_for_playback(False)
+        self.panel.bypass_button.setChecked(False)
+        self.panel.gain_match_button.setChecked(False)
+        self.position_slider.setValue(0)
+        self.time_label.setText("0:00 / 0:00")
+        self._update_transport()
 
-    def _switch_ab(self) -> None:
-        if self._player is None or not self.preview_button.isChecked():
+    def seek_fraction(self, fraction: float) -> None:
+        if self.player is not None:
+            self.player.seek(min(max(fraction, 0.0), 1.0) * self.player.duration_s)
+
+    @staticmethod
+    def _clock(seconds: float) -> str:
+        return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+    def _tick(self) -> None:
+        player = self.player
+        if player is None:
             return
-        position = self._player.position()
-        self._play("Original" if self.preview_label.text() == "Mastered" else "Mastered", position)
+        if not self.position_slider.isSliderDown():
+            self.position_slider.setValue(int(round(player.position_s / player.duration_s * 1000)))
+        self.time_label.setText(f"{self._clock(player.position_s)} / {self._clock(player.duration_s)}")
+        self.panel.set_meters(player.meters())
+        if player.state == "ended":
+            self._update_transport()
 
-    def _stop_preview(self) -> None:
-        if self._player is not None:
-            self._player.stop()
+    # -- knobs ---------------------------------------------------------------------------------
+    def _on_tweaks_changed(self, tweaks) -> None:
+        index = self._current_index()
+        if index is None:
+            return
+        self.controller.set_tweaks(index, tweaks)
+        self._after_tweak_change(index)
+
+    def _history_step(self, step) -> None:
+        index = self._current_index()
+        if index is None:
+            return
+        self.panel.set_tweaks(step(index))
+        self._after_tweak_change(index)
+
+    def _after_tweak_change(self, index: int) -> None:
+        item = self.controller.items[index]
+        self.panel.set_history_state(item.history.can_undo, item.history.can_redo)
+        self._refresh_list()
+        if self.player is not None and self._player_index == index:
+            self.player.set_tweaks(item.tweaks)                 # the knobs now
+            self._refresh_gen += 1
+            self._quick_timer.start(QUICK_REFRESH_MS)           # the loudness gain a moment later
+            self._settle_timer.start(SETTLE_REFRESH_MS)
+
+    def _run_refresh(self, seconds: float) -> None:
+        index = self._player_index
+        if index is None:
+            return
+        generation, tweaks = self._refresh_gen, self.controller.items[index].tweaks
+
+        def work() -> None:
+            try:
+                prepared = self.controller.refresh(index, tweaks, seconds)
+            except Exception:
+                return
+            self.refreshed.emit(generation, index, prepared)
+
+        threading.Thread(target=work, name="audora-refresh", daemon=True).start()
+
+    def _on_refreshed(self, generation: int, index: int, prepared) -> None:
+        if generation != self._refresh_gen or self.player is None or index != self._player_index:
+            return                                               # a newer knob move has superseded this
+        self.player.set_tweaks(self.controller.items[index].tweaks, prepared)
 
     # -- export ----------------------------------------------------------------------------
     def export(self, fmt: str, out_dir: Path | None = None) -> list[Path]:
@@ -421,10 +578,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.hide()
+        self.stop_playback()                          # first: a long job must not keep the sound playing
         self.controller.cancel()                      # stop after the track being mastered
         if self.worker_thread is not None and self.worker_thread.isRunning():
             self.worker_thread.quit()
             self.worker_thread.wait()                 # never delete the working folder under a running job
-        self._stop_preview()
         self.controller.close()
         super().closeEvent(event)
