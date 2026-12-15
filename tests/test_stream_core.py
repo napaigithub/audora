@@ -3,6 +3,7 @@ import pytest
 from scipy.signal import sosfilt
 
 from audora.dsp.filters import design_biquad
+import audora.stream.core as core
 from audora.stream.core import QUANTUM, Ramp, StreamSOS, run_stage
 
 
@@ -80,3 +81,13 @@ def test_run_stage_trims_and_aligns_a_delaying_stage():
 def test_run_stage_rejects_unaligned_chunk():
     with pytest.raises(ValueError):
         run_stage(Delay(0, 1), np.zeros((256, 1)), chunk=100)
+
+
+def test_the_direct_kernel_and_the_public_function_agree(monkeypatch):
+    rng = np.random.default_rng(3)
+    x = rng.standard_normal((2048, 2))
+    sos = np.vstack([design_biquad("peaking", 1000, 48000, 6.0, 1.0), design_biquad("highpass", 80, 48000)])
+    fast = run_stage(StreamSOS(sos, 2), x)
+    monkeypatch.setattr(core, "_KERNEL", None)
+    slow = run_stage(StreamSOS(sos, 2), x)
+    assert np.max(np.abs(fast - slow)) < 1e-12

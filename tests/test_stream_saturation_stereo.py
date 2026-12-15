@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 import pytest
+from scipy.signal import firwin, lfilter
 
 from audora.stream.core import run_stage
 from audora.stream.saturation import StreamSaturation
@@ -108,3 +109,19 @@ def test_mono_input_unchanged_by_stereo_and_chunking_independent():
     a = run_stage(StreamStereo(44100, 2, width=1.4), n, chunk=128)
     b = run_stage(StreamStereo(44100, 2, width=1.4), n, chunk=4096)
     assert np.max(np.abs(a - b)) < 1e-9
+
+
+def test_saturation_matches_the_direct_form_zero_stuffing_filter():
+    """The fast two-phase implementation must equal the textbook zero-stuff, filter, shape, filter, drop."""
+    amount, sr = 0.5, 44100
+    x = pink_noise(1.0, dbfs=-12.0, seed=9).samples.astype(np.float64)
+    n = len(x) // 128 * 128
+    x = x[:n]
+    h = firwin(63, 0.5, window=("kaiser", 8.0))
+    up = np.zeros((2 * n, 2))
+    up[::2] = x
+    y = lfilter(2.0 * h, [1.0], up, axis=0)
+    d = 3.0 * amount
+    w = lfilter(h, [1.0], np.tanh(d * y) / d, axis=0)[::2]
+    got = run_stage(StreamSaturation(sr, 2, amount=amount), x)
+    assert np.max(np.abs(got[200:n - 31] - w[231:n])) < 1e-9      # stage output j is the filtered signal at j + 31

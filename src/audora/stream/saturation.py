@@ -16,6 +16,9 @@ class StreamSaturation:
         self.sr, self.channels = sr, channels
         self._h = firwin(_TAPS, 0.5, window=("kaiser", 8.0))      # cut-off at the original Nyquist
         self.latency = (_TAPS - 1) // 2        # up (31 samples at 2x) + down (31 at 2x) = 31 frames
+        # the filter split into its even and odd taps: zero-stuffing wastes half the multiplications
+        he, ho = self._h[0::2], self._h[1::2]
+        self._taps = {"up_even": 2.0 * he, "up_odd": 2.0 * ho, "down_even": he, "down_odd": ho}
         self._amount = Ramp(float(np.clip(amount, 0.0, 1.0)), int(round(_RAMP_S * sr)))
         self.reset()
 
@@ -23,8 +26,8 @@ class StreamSaturation:
         self._amount.set(float(np.clip(amount, 0.0, 1.0)))
 
     def reset(self) -> None:
-        self._zi_up = np.zeros((_TAPS - 1, self.channels))
-        self._zi_down = np.zeros((_TAPS - 1, self.channels))
+        self._zi = {k: np.zeros((len(t) - 1, self.channels)) for k, t in self._taps.items()}
+        self._last_odd = np.zeros((1, self.channels))
         self._dry = np.zeros((self.latency, self.channels))
 
     def process(self, block: np.ndarray) -> np.ndarray:
@@ -44,13 +47,19 @@ class StreamSaturation:
     def _advance_oversampler(self, block: np.ndarray) -> None:
         self._wet(block, np.zeros(block.shape[0]))
 
+    def _fir(self, name: str, x: np.ndarray) -> np.ndarray:
+        y, self._zi[name] = lfilter(self._taps[name], [1.0], x, axis=0, zi=self._zi[name])
+        return y
+
     def _wet(self, block: np.ndarray, d: np.ndarray) -> np.ndarray:
-        n = block.shape[0]
-        up = np.zeros((2 * n, self.channels))
-        up[::2] = block
-        up, self._zi_up = lfilter(2.0 * self._h, [1.0], up, axis=0, zi=self._zi_up)
-        d2 = np.repeat(d, 2)[:, None]
-        safe = np.maximum(d2, 1e-9)
-        shaped = np.where(d2 > 1e-9, np.tanh(safe * up) / safe, up)
-        down, self._zi_down = lfilter(self._h, [1.0], shaped, axis=0, zi=self._zi_down)
-        return down[::2]
+        """Up to 2x (two phases), shape with tanh, back down to 1x: the polyphase form of
+        zero-stuff -> filter -> shape -> filter -> drop every other sample."""
+        d1 = d[:, None]
+        safe = np.maximum(d1, 1e-9)
+        active = d1 > 1e-9
+        shape = lambda y: np.where(active, np.tanh(safe * y) / safe, y)
+        z_even = shape(self._fir("up_even", block))
+        z_odd = shape(self._fir("up_odd", block))
+        delayed = np.vstack([self._last_odd, z_odd[:-1]])         # odd samples sit one 2x-sample earlier
+        self._last_odd = z_odd[-1:]
+        return self._fir("down_even", z_even) + self._fir("down_odd", delayed)

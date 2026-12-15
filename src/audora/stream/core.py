@@ -6,6 +6,11 @@ from typing import Protocol
 import numpy as np
 from scipy.signal import sosfilt
 
+try:        # SciPy's own low-level filter loop; calling it directly skips ~20 us of argument checks per call
+    from scipy.signal._sosfilt import _sosfilt as _KERNEL
+except Exception:  # pragma: no cover - a SciPy without it simply uses the public function
+    _KERNEL = None
+
 QUANTUM = 128          # every stage processes blocks whose length is a multiple of this
 
 
@@ -52,28 +57,36 @@ class Ramp:
 
 
 class StreamSOS:
-    """Second-order sections applied block by block, with the filter state carried over."""
+    """Second-order sections applied block by block, with the filter state carried over.
+
+    The state is kept as (channels, sections, 2), the layout of SciPy's low-level kernel."""
 
     latency = 0
 
     def __init__(self, sos: np.ndarray, channels: int) -> None:
         self.channels = channels
-        self.sos = np.asarray(sos, dtype=np.float64)
+        self.sos = np.ascontiguousarray(sos, dtype=np.float64)
         self.reset()
 
     def reset(self) -> None:
-        self._zi = np.zeros((self.sos.shape[0], 2, self.channels))
+        self._zi = np.zeros((self.channels, self.sos.shape[0], 2))
 
     def set_sos(self, sos: np.ndarray) -> None:
         """New coefficients; the state is kept when the number of sections is unchanged."""
-        sos = np.asarray(sos, dtype=np.float64)
+        sos = np.ascontiguousarray(sos, dtype=np.float64)
         keep = sos.shape[0] == self.sos.shape[0]
         self.sos = sos
         if not keep:
             self.reset()
 
     def process(self, block: np.ndarray) -> np.ndarray:
-        out, self._zi = sosfilt(self.sos, block, axis=0, zi=self._zi)
+        if _KERNEL is not None:
+            x = np.array(block.T, dtype=np.float64, order="C")        # (channels, frames), a copy
+            _KERNEL(self.sos, x, self._zi)
+            return x.T
+        zi = np.ascontiguousarray(self._zi.transpose(1, 2, 0))        # public layout (sections, 2, channels)
+        out, zi = sosfilt(self.sos, block, axis=0, zi=zi)
+        self._zi = np.ascontiguousarray(zi.transpose(2, 0, 1))
         return out
 
 

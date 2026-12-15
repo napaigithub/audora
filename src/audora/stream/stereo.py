@@ -5,6 +5,7 @@ import numpy as np
 
 from audora.dsp.filters import lr4_sos
 from audora.stream.core import QUANTUM, Ramp, StreamSOS
+from audora.stream.crossover import lr4_allpass
 
 _RAMP_S = 0.030
 
@@ -17,16 +18,16 @@ class StreamStereo:
         self.mono_below_hz = mono_below_hz
         self._width = Ramp(width, int(round(_RAMP_S * sr)))
         if channels == 2 and mono_below_hz > 0:
-            low, high = lr4_sos("lowpass", mono_below_hz, sr), lr4_sos("highpass", mono_below_hz, sr)
-            self._side_hp = StreamSOS(high, 1)
-            self._mid_lp, self._mid_hp = StreamSOS(low, 1), StreamSOS(high, 1)
+            self._side_hp = StreamSOS(lr4_sos("highpass", mono_below_hz, sr), 1)
+            # mid gets the matching all-pass (an LR4 low-pass + high-pass is exactly this one section)
+            self._mid_ap = StreamSOS(lr4_allpass(lr4_sos("lowpass", mono_below_hz, sr)), 1)
 
     def set_width(self, width: float) -> None:
         self._width.set(width)
 
     def reset(self) -> None:
         if self.channels == 2 and self.mono_below_hz > 0:
-            for f in (self._side_hp, self._mid_lp, self._mid_hp):
+            for f in (self._side_hp, self._mid_ap):
                 f.reset()
 
     def process(self, block: np.ndarray) -> np.ndarray:
@@ -41,5 +42,5 @@ class StreamStereo:
         if self.mono_below_hz > 0:
             side = self._side_hp.process(side[:, None])[:, 0]
             # the high-pass shifts the side's phase; give mid the same shift (low + high = all-pass)
-            mid = (self._mid_lp.process(mid[:, None]) + self._mid_hp.process(mid[:, None]))[:, 0]
+            mid = self._mid_ap.process(mid[:, None])[:, 0]
         return np.stack([mid + side, mid - side], axis=1)
