@@ -13,7 +13,7 @@ from audora.analysis import Analysis, analyze
 from audora.audio import Audio, load_audio, output_path, save_mp3, save_wav
 from audora.chain import MasterSettings, master
 from audora.preview import loudness_matched_pair
-from audora.stream.render import PreparedTrack, prepare_track, refresh as refresh_prepared
+from audora.stream.render import EXCERPT_SECONDS, PreparedTrack, prepare_track, refresh as refresh_prepared
 from audora.stream.tweaks import Tweaks
 from audora.styles import STYLES
 from audora.ui.history import History
@@ -146,8 +146,10 @@ class AppController:
         """Quickly update the prepared track for knob settings that just changed."""
         item = self.items[index]
         base = item.prepared or self.prepare(index)
-        item.prepared = refresh_prepared(load_audio(item.path), base, tweaks, seconds)
-        return item.prepared
+        new = refresh_prepared(load_audio(item.path), base, tweaks, seconds)
+        if seconds >= EXCERPT_SECONDS:
+            item.prepared = new          # only the full-length refresh becomes the new baseline; a quick
+        return new                       # estimate must not, or the exact one would have nothing to correct
 
     # -- mastering -------------------------------------------------------------------------
     def cancel(self) -> None:
