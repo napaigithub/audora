@@ -3,7 +3,17 @@ from __future__ import annotations
 
 import numpy as np
 
+from audora.analysis import Analysis
 from audora.audio import Audio
+
+
+def make_analysis(**overrides) -> Analysis:
+    """An Analysis with sensible defaults; override any field by keyword."""
+    fields = dict(sr=44100, loudness_lufs=-14.0, lra_lu=5.0, true_peak_dbtp=-1.0,
+                  crest_db=12.0, bandwidth_hz=None, band_db=(0.0,) * 7,
+                  correlation=0.9, width_ratio=0.5, harshness_db=-14.0)
+    fields.update(overrides)
+    return Analysis(**fields)
 
 
 def _amp(dbfs: float) -> float:
