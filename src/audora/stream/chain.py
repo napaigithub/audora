@@ -8,6 +8,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from audora.audio import Audio
+from audora.dsp.dynamics import BandComp
 from audora.stream.compressor import StreamMultibandCompressor
 from audora.stream.core import QUANTUM, Ramp
 from audora.stream.deharsh import StreamDeHarsh
@@ -21,16 +22,25 @@ from audora.stream.tweaks import StageParams, Tweaks, params_for
 _GAIN_RAMP_S = 0.100
 
 
+def comp_bands_for(plan: TrackPlan, params: StageParams, makeups: Sequence[float]) -> list[BandComp]:
+    """The three compressor bands for a set of knob settings: ratio, times and make-up applied."""
+    ratio = 1.0 + (plan.style.comp_ratio - 1.0) * params.comp_strength
+    return [dataclasses.replace(b, ratio=ratio, attack_ms=b.attack_ms * params.attack_scale,
+                                release_ms=b.release_ms * params.release_scale, makeup_db=m)
+            for b, m in zip(plan.comp_bands, makeups)]
+
+
 class StreamChain:
     """EQ -> 3-band compressor -> de-harsh -> de-esser -> saturation -> stereo -> gain -> limiter."""
 
-    def __init__(self, plan: TrackPlan, tweaks: Tweaks = Tweaks(), gain_db: float = 0.0) -> None:
+    def __init__(self, plan: TrackPlan, tweaks: Tweaks = Tweaks(), gain_db: float = 0.0,
+                 makeups_db: Sequence[float] = (0.0, 0.0, 0.0)) -> None:
         self.plan = plan
         sr, ch = plan.sr, plan.channels
         self._lock = threading.Lock()
         self._pending_tweaks: Tweaks | None = None
         self._tweaks = tweaks
-        self._makeups = (0.0, 0.0, 0.0)
+        self._makeups = tuple(float(m) for m in makeups_db)
         params = self._params(tweaks)
         self._eq = StreamEQ(sr, ch, list(plan.eq_bands) + list(params.manual_eq))
         self._comp = StreamMultibandCompressor(sr, ch, self._comp_bands(params))
@@ -50,10 +60,7 @@ class StreamChain:
         return params_for(p.style, p.settings, p.comp_strength, tweaks, p.sr)
 
     def _comp_bands(self, params: StageParams):
-        ratio = 1.0 + (self.plan.style.comp_ratio - 1.0) * params.comp_strength
-        return [dataclasses.replace(b, ratio=ratio, attack_ms=b.attack_ms * params.attack_scale,
-                                    release_ms=b.release_ms * params.release_scale, makeup_db=m)
-                for b, m in zip(self.plan.comp_bands, self._makeups)]
+        return comp_bands_for(self.plan, params, self._makeups)
 
     def set_tweaks(self, tweaks: Tweaks) -> None:
         """Safe to call from another thread; takes effect at the next block, ramped."""
