@@ -37,7 +37,7 @@ Windows may show a "protected your PC" warning because the app is not code-signe
 | **Dynamics: Compression** | Less (open) to more (glued) compression. The compressor makes up its own level loss, so moving it does not change the tone. |
 | **Dynamics: Character** | How fast and punchy the compressor feels. |
 | **Dynamics: Saturation** | Subtle warmth (positive) to cleaner (negative). |
-| **Loudness** | −20 to −6 LUFS, with live loudness and true-peak meters. |
+| **Loudness** | −30 to −5 LUFS, with live loudness and true-peak meters. |
 | **↶ ↷ Reset** | Undo and redo every knob move; Reset puts all knobs back to neutral. |
 
 Every knob starts at neutral, and the numbers above are **starting values**: tune them by ear.

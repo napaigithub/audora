@@ -34,6 +34,10 @@ class TrackItem:
     prepared: PreparedTrack | None = None     # plan, make-up and gain for live playback
 
 
+class StaleSettings(Exception):
+    """The style, target or reference changed while a background refresh ran: its result is for old settings."""
+
+
 class AppController:
     def __init__(self) -> None:
         self.items: list[TrackItem] = []
@@ -42,6 +46,7 @@ class AppController:
         self.reference_name: str | None = None
         self.export_failures: list[str] = []
         self._cancel = False
+        self._settings_generation = 0             # bumps only for style, target or reference changes
         self._generation = 0                      # bumps whenever settings change and results go stale
         self.spill_dir = Path(tempfile.mkdtemp(prefix="audora-"))
 
@@ -86,6 +91,7 @@ class AppController:
     def _discard_results(self) -> None:
         """Masters made with old settings are stale; drop them (the originals stay loaded)."""
         self._generation += 1
+        self._settings_generation += 1
         for item in self.items:
             self._drop_master(item)
             item.prepared = None                  # the plan depends on the style, target and reference
@@ -133,6 +139,8 @@ class AppController:
     def prepare(self, index: int, progress=None, cancel=None) -> PreparedTrack:
         """Plan, make-up and gain for playing this track with its own knobs (cached)."""
         item = self.items[index]
+        if item.prepared is not None and item.prepared.plan.settings != self.settings:
+            item.prepared = None                  # planned for other settings than the ones now chosen
         if item.prepared is not None and item.prepared.tweaks == item.tweaks:
             return item.prepared
         audio = load_audio(item.path)
@@ -145,8 +153,11 @@ class AppController:
     def refresh(self, index: int, tweaks: Tweaks, seconds: float = 60.0) -> PreparedTrack:
         """Quickly update the prepared track for knob settings that just changed."""
         item = self.items[index]
+        generation = self._settings_generation
         base = item.prepared or self.prepare(index)
         new = refresh_prepared(load_audio(item.path), base, tweaks, seconds)
+        if generation != self._settings_generation:
+            raise StaleSettings()        # a style, target or reference change meanwhile: never store this plan
         if seconds >= EXCERPT_SECONDS:
             item.prepared = new          # only the full-length refresh becomes the new baseline; a quick
         return new                       # estimate must not, or the exact one would have nothing to correct

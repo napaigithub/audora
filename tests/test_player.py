@@ -242,3 +242,37 @@ def test_mono_and_other_sample_rates_play(channels, sr):
         assert got.shape == (2 * sr, channels) and np.isfinite(got).all() and np.any(got != 0)
     finally:
         player.close()
+
+
+def test_play_after_seeking_away_from_the_end_continues_from_there(rig):
+    """Review finding: after the song ended, seek(5) left the state at 'ended' and play() restarted from 0."""
+    player, out, audio, prepared = rig
+    player.seek(player.duration_s)
+    assert player.state == "ended"
+    player.seek(5.0)
+    assert player.state != "ended"
+    player.play()
+    assert abs(player.position_s - 5.0) < 0.05
+
+
+def test_a_seek_that_arrives_while_another_is_being_applied_wins(rig):
+    """Review finding: the render thread read the epoch after releasing the lock that handed it the seek, so a
+    second seek in between left it playing the first target while reporting the second position."""
+    player, out, audio, prepared = rig
+    expected = render_chain(StreamChain(prepared.plan, prepared.tweaks, prepared.gain_db, prepared.makeups_db), audio)
+    real_reset, fired = player._chain.reset, []
+
+    def reset_then_seek_again():
+        real_reset()
+        if not fired:
+            fired.append(1)
+            player.seek(5.0)                                   # lands exactly while the first seek is being applied
+    player._chain.reset = reset_then_seek_again
+    player.seek(0.0)
+    player.play()
+    got = read(player, out, 1.5)
+    assert fired
+    start = int(5.0 * audio.sr)
+    ref = expected.samples[start:start + len(got)]
+    settled = slice(int(0.5 * audio.sr), None)
+    assert _rms(got[settled] - ref[settled]) < 0.1 * _rms(ref[settled])

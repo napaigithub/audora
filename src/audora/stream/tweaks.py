@@ -14,7 +14,7 @@ KNOB_RANGES: dict[str, tuple[float, float]] = {
     "deess_amount_db": (0.0, 10.0), "deess_freq_hz": (4000.0, 10000.0),
     "stereo_pct": (-100.0, 100.0),
     "compression_pct": (-100.0, 100.0), "character": (-1.0, 1.0), "saturation": (-1.0, 1.0),
-    "loudness_lufs": (-20.0, -6.0),
+    "loudness_lufs": (-30.0, -5.0),
 }
 
 
@@ -83,4 +83,4 @@ def settings_tag(style_name: str, target_lufs: float, tweaks: Tweaks) -> str:
     """File-name tag such as "_Balanced_-14LUFS"; "_custom" is added when any knob other than the
     loudness (which the name already shows) has been moved."""
     custom = not dataclasses.replace(tweaks, loudness_lufs=None).is_default
-    return f"_{style_name.capitalize()}_{target_lufs:g}LUFS" + ("_custom" if custom else "")
+    return f"_{style_name.capitalize()}_{round(target_lufs, 1):g}LUFS" + ("_custom" if custom else "")

@@ -454,7 +454,16 @@ class MainWindow(QMainWindow):
             return
         item = self.controller.items[index]
         self.audio_message.setText("")
-        self.player = LivePlayer(audio, prepared, output)
+        try:
+            self.player = LivePlayer(audio, prepared, output)
+        except Exception as exc:                     # a device that exists but will not open
+            self.player = None
+            self._no_audio = True
+            self.audio_message.setText(f"Live playback unavailable: The audio output could not be opened: {exc}. "
+                                       "You can still master and export.")
+            self.statusBar().showMessage("")
+            self._update_transport()
+            return
         self._player_index = index
         self.panel.set_default_loudness(self.controller.settings.target_lufs)
         self.panel.set_tweaks(item.tweaks)
@@ -569,10 +578,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.hide()
+        self.stop_playback()                          # first: a long job must not keep the sound playing
         self.controller.cancel()                      # stop after the track being mastered
         if self.worker_thread is not None and self.worker_thread.isRunning():
             self.worker_thread.quit()
             self.worker_thread.wait()                 # never delete the working folder under a running job
-        self.stop_playback()
         self.controller.close()
         super().closeEvent(event)

@@ -15,7 +15,7 @@ def _p(tweaks=Tweaks(), auto=1.0, sr=44100, settings=MasterSettings()):
 def test_knob_ranges_cover_every_tweak_field_with_the_documented_limits():
     assert set(KNOB_RANGES) == set(Tweaks.__dataclass_fields__)
     assert KNOB_RANGES["eq_low_db"] == (-6.0, 6.0) and KNOB_RANGES["presence_db"] == (0.0, 6.0)
-    assert KNOB_RANGES["deess_freq_hz"] == (4000.0, 10000.0) and KNOB_RANGES["loudness_lufs"] == (-20.0, -6.0)
+    assert KNOB_RANGES["deess_freq_hz"] == (4000.0, 10000.0) and KNOB_RANGES["loudness_lufs"] == (-30.0, -5.0)
 
 
 def test_defaults_are_neutral():
@@ -25,7 +25,7 @@ def test_defaults_are_neutral():
 
 def test_clamped_limits_each_field():
     t = Tweaks(eq_low_db=99, deess_freq_hz=1, stereo_pct=-500, loudness_lufs=0.0).clamped()
-    assert t == Tweaks(eq_low_db=6, deess_freq_hz=4000, stereo_pct=-100, loudness_lufs=-6.0)
+    assert t == Tweaks(eq_low_db=6, deess_freq_hz=4000, stereo_pct=-100, loudness_lufs=-5.0)
     assert Tweaks().clamped() == Tweaks() and Tweaks().clamped().loudness_lufs is None
 
 

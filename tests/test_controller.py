@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +8,7 @@ from audora.audio import load_audio, save_wav
 from audora.loudness import integrated_lufs
 from audora.stream.tweaks import Tweaks
 from audora.ui.controller import AppController, TrackItem
-from signals import fake_song
+from signals import fake_song, with_lufs
 
 
 @pytest.fixture
@@ -282,3 +283,41 @@ def test_each_tracks_knobs_change_its_master(controller, tmp_path):
     controller.set_tweaks(0, Tweaks(presence_db=4.0, stereo_pct=60.0))
     controller.master_all()
     assert not np.allclose(load_audio(controller.items[0].mastered_path).samples, plain)
+
+
+def test_a_refresh_that_finishes_after_the_style_changed_is_dropped(controller, files, monkeypatch):
+    """Review finding: a late background refresh wrote a plan for the OLD style back, and the next Play used it."""
+    import audora.ui.controller as module
+    good, _ = files
+    controller.add_files([good])
+    controller.prepare(0)
+    real = module.refresh_prepared
+
+    def slow_refresh(*args, **kwargs):
+        result = real(*args, **kwargs)
+        controller.set_style("warm")                         # the style changes while the refresh is still running
+        controller.set_target(-9.0)
+        return result
+
+    monkeypatch.setattr(module, "refresh_prepared", slow_refresh)
+    with pytest.raises(module.StaleSettings):
+        controller.refresh(0, Tweaks(presence_db=1.0))
+    monkeypatch.setattr(module, "refresh_prepared", real)
+    plan = controller.prepare(0).plan
+    assert plan.settings.style == "warm" and plan.settings.target_lufs == -9.0
+
+
+def test_prepare_replans_when_the_settings_no_longer_match_the_cache(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    controller.prepare(0)
+    controller.settings = dataclasses.replace(controller.settings, style="open")      # without going through set_style
+    assert controller.prepare(0).plan.settings.style == "open"
+
+
+def test_a_reference_loudness_is_rounded_in_the_export_name(controller, files, tmp_path):
+    good, _ = files
+    controller.add_files([good])
+    controller.reference = with_lufs(fake_song(3.0, seed=9), -13.4728)
+    assert "." not in controller._tag_for(controller.items[0]).split("_", 3)[-1] or "13.5" in controller._tag_for(controller.items[0])
+    assert "13.4728" not in controller._tag_for(controller.items[0])

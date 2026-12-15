@@ -286,3 +286,49 @@ def test_closing_during_playback_is_clean(tmp_path):
     run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stderr[-500:]
     assert "closed cleanly" in run.stdout
+
+
+class _FailingOutput(FakeOutput):
+    def start(self, pull):
+        raise OSError("Device unavailable")
+
+
+def test_a_sound_device_that_will_not_open_shows_a_message_and_leaks_no_thread(qapp, tmp_path):
+    """Review finding: the exception escaped the slot, no message was shown, and each Play leaked a render thread."""
+    import threading
+    w = MainWindow(AppController(), output_factory=lambda sr, ch: (_FailingOutput(sr, ch), None))
+    try:
+        w.add_paths([_track(tmp_path)])
+        _settle(qapp, w)
+        before = {t for t in threading.enumerate() if t.name == "audora-render"}
+        for _ in range(2):
+            w.play_current()
+            _settle(qapp, w)
+        assert w.player is None
+        assert "Device unavailable" in w.audio_message.text()
+        assert not {t for t in threading.enumerate() if t.name == "audora-render" and t.is_alive()} - before
+        w.start_mastering()
+        _settle(qapp, w)
+        assert len(w.export("wav", tmp_path / "out")) == 1
+    finally:
+        w.close()
+
+
+def test_closing_while_a_job_runs_stops_the_sound_before_waiting_for_it(qapp, live):
+    """Review finding: closeEvent waited for the running job first, so the song kept playing (for seconds when a
+    big batch was being added) after the window had disappeared."""
+    live.play_current()
+    _settle(qapp, live)
+    assert live.player is not None
+    seen = []
+
+    class _Busy:                                              # a job that is still running when the window closes
+        def isRunning(self): return True
+        def quit(self): seen.append(live.player is None)
+        def wait(self, *a): seen.append(live.player is None)
+
+    real = live.worker_thread
+    live.worker_thread = _Busy()
+    live.close()
+    live.worker_thread = real
+    assert seen and all(seen)

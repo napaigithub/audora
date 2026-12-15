@@ -69,7 +69,12 @@ class LivePlayer:
         self._seek_request: int | None = 0        # the render thread starts the stream at frame 0
         self._thread = threading.Thread(target=self._run, name="audora-render", daemon=True)
         self._thread.start()
-        output.start(self._pull)
+        try:
+            output.start(self._pull)
+        except BaseException:
+            self._closed.set()                    # no render thread may outlive a player that never started
+            self._thread.join(timeout=2.0)
+            raise
 
     # -- transport (any thread) ------------------------------------------------------------------
     @property
@@ -105,6 +110,8 @@ class LivePlayer:
         self._eof = frame >= self._frames
         if self._eof:
             self.state = "ended"
+        elif self.state == "ended":
+            self.state = "paused"                 # sought back into the song: Play continues from there
 
     # -- knobs, bypass (any thread; applied by the render thread) ---------------------------------
     def set_tweaks(self, tweaks: Tweaks, prepared: PreparedTrack | None = None) -> None:
@@ -179,6 +186,7 @@ class LivePlayer:
         with self._lock:
             mail, self._mailbox = self._mailbox, []
             seek, self._seek_request = self._seek_request, None
+            epoch = self._epoch                   # the epoch this seek belongs to (a later seek bumps it again)
         for item in mail:
             if item[0] == "tweaks":
                 _, tweaks, prepared = item
@@ -199,7 +207,7 @@ class LivePlayer:
             self._drop = (seek - start) + self._chain.latency      # warm-up output that is not played
             self._emit_left = self._frames - seek
             self._src_pos = seek
-            self._render_epoch = self._epoch
+            self._render_epoch = epoch
 
     def _render_block(self) -> None:
         epoch, block = self._render_epoch, self._block

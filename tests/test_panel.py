@@ -150,3 +150,13 @@ def test_set_meters_updates_the_widgets_and_the_spectrum_paints(panel, qapp):
     v.resize(300, 120)
     v.set_curves((freqs, np.zeros(96)), (freqs, np.zeros(96)))
     assert not v.grab().toImage().isNull()
+
+
+@pytest.mark.parametrize("target", [-30.0, -5.0])
+def test_other_knobs_keep_a_custom_loudness_that_sits_at_the_edge(panel, target):
+    """Review finding: the custom target allows -30..-5 but the knob stopped at -20..-6, so any other knob move
+    sent the knob's pinned value as an override of the chosen loudness."""
+    panel.set_default_loudness(target)
+    seen = _collect(panel.tweaksChanged)
+    panel.knob("presence_db").emit_value(2.0)
+    assert seen[-1].presence_db == 2.0 and seen[-1].loudness_lufs is None
