@@ -84,14 +84,23 @@ def loudness_range_lu(audio: Audio) -> float:
     return float(np.percentile(values, 95) - np.percentile(values, 10))
 
 
-def true_peak_dbtp(audio: Audio) -> float:
-    x = audio.samples
-    peak = 0.0
-    for start in range(0, x.shape[0], _TP_CHUNK):
-        end = min(start + _TP_CHUNK, x.shape[0])
+def true_peak_envelope(x: np.ndarray) -> np.ndarray:
+    """Per original frame i: the largest |value| over all channels of the 4x-oversampled signal
+    in [i, i+1). Shape (frames,). Processed in chunks to bound memory."""
+    n = x.shape[0]
+    env = np.empty(n)
+    for start in range(0, n, _TP_CHUNK):
+        end = min(start + _TP_CHUNK, n)
         lo = max(0, start - _TP_PAD)
-        hi = min(x.shape[0], end + _TP_PAD)
+        hi = min(n, end + _TP_PAD)
         up = resample_poly(x[lo:hi].astype(np.float64), 4, 1, axis=0)
-        peak = max(peak, float(np.max(np.abs(up[4 * (start - lo): 4 * (end - lo)]))))
-    peak = max(peak, float(np.max(np.abs(x))) if x.size else 0.0)
+        group = np.abs(up[4 * (start - lo): 4 * (end - lo)]).reshape(end - start, 4, -1)
+        env[start:end] = np.maximum(group.max(axis=(1, 2)), np.abs(x[start:end]).max(axis=1))
+    return env
+
+
+def true_peak_dbtp(audio: Audio) -> float:
+    if audio.frames == 0:
+        return float("-inf")
+    peak = float(true_peak_envelope(audio.samples).max())
     return 20 * math.log10(peak) if peak > 0 else float("-inf")
