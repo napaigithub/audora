@@ -33,6 +33,7 @@ class AppController:
         self.items: list[TrackItem] = []
         self.settings = MasterSettings()
         self.reference: Audio | None = None
+        self.reference_name: str | None = None
         self.spill_dir = Path(tempfile.mkdtemp(prefix="audora-"))
 
     # -- loading ---------------------------------------------------------------------------
@@ -54,6 +55,20 @@ class AppController:
 
     def set_target(self, lufs: float) -> None:
         self.settings = dataclasses.replace(self.settings, target_lufs=float(lufs))
+        self._discard_results()
+
+    def set_reference(self, path: Path | None) -> None:
+        """Match future masters to this track (None clears it). A bad file leaves the old one in place."""
+        if path is None:
+            self.reference, self.reference_name = None, None
+        else:
+            path = Path(path)
+            audio = load_audio(path)                      # unreadable files raise with the file name
+            try:
+                analyze(audio)
+            except ValueError as exc:
+                raise ValueError(f"Reference {path.name}: {exc}") from exc
+            self.reference, self.reference_name = audio, path.name
         self._discard_results()
 
     def _discard_results(self) -> None:

@@ -77,5 +77,23 @@ def test_preview_toggle_does_not_crash_without_audio(qapp, window, tmp_path):
     assert window.preview_label.text() in {"Original", "Mastered", "Preview unavailable"}
 
 
-def test_reference_button_is_disabled_until_task_12(window):
-    assert not window.reference_button.isEnabled()
+def test_reference_can_be_set_and_cleared(window, tmp_path):
+    ref = tmp_path / "my ref.wav"
+    save_wav(fake_song(4.0, seed=3), ref)
+    assert window.reference_button.isEnabled() and not window.clear_reference_button.isEnabled()
+    window.set_reference(ref)
+    assert window.controller.reference_name == "my ref.wav"
+    assert "my ref.wav" in window.reference_label.text()
+    assert window.clear_reference_button.isEnabled()
+    window.clear_reference_button.click()
+    assert window.controller.reference is None
+    assert not window.clear_reference_button.isEnabled()
+    assert window.reference_label.text() == "No reference"
+
+
+def test_bad_reference_shows_a_message_and_keeps_state(window, tmp_path):
+    bad = tmp_path / "bad.wav"
+    bad.write_text("x")
+    window.set_reference(bad)
+    assert window.controller.reference is None
+    assert "bad.wav" in window.warnings_label.text()

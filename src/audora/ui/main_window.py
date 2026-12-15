@@ -134,12 +134,18 @@ class MainWindow(QMainWindow):
         self.target_combo.currentIndexChanged.connect(self._target_changed)
         self.custom_target.valueChanged.connect(lambda _v: self._target_changed())
         self.reference_button = QPushButton("Reference…")
-        self.reference_button.setEnabled(False)
         self.reference_button.setToolTip("Match tone and loudness to a track you like")
+        self.reference_button.clicked.connect(self._browse_reference)
+        self.reference_label = QLabel("No reference")
+        self.clear_reference_button = QPushButton("Clear")
+        self.clear_reference_button.setEnabled(False)
+        self.clear_reference_button.clicked.connect(lambda: self.set_reference(None))
         target_row.addWidget(self.target_combo)
         target_row.addWidget(self.custom_target)
         target_row.addStretch()
         target_row.addWidget(self.reference_button)
+        target_row.addWidget(self.reference_label)
+        target_row.addWidget(self.clear_reference_button)
         layout.addLayout(target_row)
 
         action_row = QHBoxLayout()
@@ -198,6 +204,22 @@ class MainWindow(QMainWindow):
         self._refresh_list()
         if len(self.controller.items) > first_new:
             self.track_list.setCurrentRow(first_new)
+
+    def _browse_reference(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(self, "Choose a reference track", "", "Audio (*.wav *.mp3 *.flac)")
+        if name:
+            self.set_reference(Path(name))
+
+    def set_reference(self, path: Path | None) -> None:
+        try:
+            self.controller.set_reference(path)
+        except ValueError as exc:
+            self.warnings_label.setText(f"Reference failed: {exc}")
+            return
+        name = self.controller.reference_name
+        self.reference_label.setText(f"Reference: {name} (loudness follows it)" if name else "No reference")
+        self.clear_reference_button.setEnabled(name is not None)
+        self._refresh_list()
 
     def _set_style(self, name: str) -> None:
         self.controller.set_style(name)
