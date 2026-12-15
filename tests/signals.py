@@ -65,6 +65,13 @@ def fake_song(dur: float = 20.0, sr: int = 44100, seed: int = 0) -> Audio:
     return Audio(x.astype(np.float32), sr)
 
 
+def with_lufs(audio: Audio, lufs: float) -> Audio:
+    """Scale audio by a plain gain so its integrated loudness is `lufs`."""
+    from audora.loudness import integrated_lufs
+    gain = 10.0 ** ((lufs - integrated_lufs(audio)) / 20.0)
+    return audio.replace(audio.samples * np.float32(gain))
+
+
 def brickwall_lowpass(audio: Audio, cutoff_hz: float) -> Audio:
     """Zero every FFT bin above cutoff_hz (mimics a lossy-codec cutoff)."""
     spec = np.fft.rfft(audio.samples.astype(np.float64), axis=0)
