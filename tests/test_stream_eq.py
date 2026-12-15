@@ -3,7 +3,10 @@ import math
 import numpy as np
 import pytest
 
-from audora.dsp.eq import EqBand, apply_bands, highpass_dc, plan_eq
+from scipy.signal import sosfilt
+
+from audora.dsp.eq import EqBand, plan_eq
+from audora.dsp.filters import design_biquad
 from audora.stream.core import run_stage
 from audora.stream.eq import StreamEQ
 from signals import make_analysis, pink_noise, sine
@@ -19,12 +22,18 @@ def _feed(stage, x, chunk=128):
     return np.vstack([stage.process(x[i:i + chunk]) for i in range(0, len(x), chunk)])
 
 
-def test_matches_the_offline_eq():
+def _reference(x, bands, sr, highpass_hz=25.0):
+    """The textbook version: every section designed directly and run over the whole signal at once."""
+    rows = [design_biquad("highpass", highpass_hz, sr)]
+    rows += [design_biquad(b.kind, b.f0, sr, b.gain_db, b.q) for b in bands if b.f0 < 0.45 * sr]
+    return sosfilt(np.vstack(rows), x, axis=0)
+
+
+def test_matches_whole_file_filtering():
     x = pink_noise(5.0, seed=1)
     bands = _bands()
-    expected = apply_bands(highpass_dc(x), bands).samples
     out = run_stage(StreamEQ(44100, 2, bands), x.samples)
-    assert np.max(np.abs(out - expected)) < 1e-4
+    assert np.max(np.abs(out - _reference(x.samples.astype(np.float64), bands, 44100))) < 1e-9
 
 
 def test_chunking_independent():
@@ -35,10 +44,11 @@ def test_chunking_independent():
 
 
 def test_zero_gains_leave_only_the_highpass():
-    x = pink_noise(3.0, seed=3)
+    x = pink_noise(3.0, seed=3).samples.astype(np.float64)
     flat = [EqBand(b.kind, b.f0, 0.0, b.q) for b in _bands()]
-    out = run_stage(StreamEQ(44100, 2, flat), x.samples)
-    assert np.max(np.abs(out - highpass_dc(x).samples)) < 1e-7   # the offline reference is float32
+    out = run_stage(StreamEQ(44100, 2, flat), x)
+    expected = sosfilt(design_biquad("highpass", 25.0, 44100), x, axis=0)
+    assert np.max(np.abs(out - expected)) < 1e-9
 
 
 def test_gain_change_ramps_without_a_click():

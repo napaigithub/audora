@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from audora.audio import load_audio, save_wav
@@ -52,7 +53,7 @@ def test_controller_master_and_export(controller, files, tmp_path):
     assert controller.items[0].after is not None and controller.items[1].after is None
     out_dir = tmp_path / "exports"
     written = controller.export(None, out_dir, "wav")
-    assert [p.name for p in written] == ["good song_audora.wav"]
+    assert [p.name for p in written] == ["good song_audora_Balanced_-14LUFS.wav"]
     assert abs(integrated_lufs(load_audio(written[0])) + 14.0) <= 0.3
     assert not list(out_dir.glob("bad*"))
 
@@ -81,15 +82,7 @@ def test_default_export_folder_is_next_to_the_source(controller, files):
     controller.add_files([good])
     controller.master_all()
     written = controller.export(0, None, "wav")
-    assert written[0].parent == good.parent and written[0].name == "good song_audora.wav"
-
-
-def test_preview_pair_is_loudness_matched(controller, files):
-    good, _ = files
-    controller.add_files([good])
-    controller.master_all()
-    original, mastered = controller.preview_pair(0)
-    assert abs(integrated_lufs(original) - integrated_lufs(mastered)) < 0.1
+    assert written[0].parent == good.parent and written[0].name == "good song_audora_Balanced_-14LUFS.wav"
 
 
 def test_close_removes_the_spill_folder(files):
@@ -127,9 +120,9 @@ def test_export_continues_after_a_failure_and_leaves_no_partial_file(controller,
 
     monkeypatch.setattr(ctl, "save_mp3", flaky_mp3)
     written = controller.export(None, tmp_path / "out", "mp3")
-    assert [p.name for p in written] == ["two_audora.mp3"]
+    assert [p.name for p in written] == ["two_audora_Balanced_-14LUFS.mp3"]
     assert len(controller.export_failures) == 1 and "one.wav" in controller.export_failures[0]
-    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["two_audora.mp3"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["two_audora_Balanced_-14LUFS.mp3"]
 
 
 def test_settings_changed_during_mastering_discards_the_stale_run(controller, tmp_path, monkeypatch):
@@ -142,11 +135,11 @@ def test_settings_changed_during_mastering_discards_the_stale_run(controller, tm
     controller.add_files(paths)
     real_master, seen_styles = ctl.master, []
 
-    def master_and_change(audio, settings, reference=None):
+    def master_and_change(audio, settings, reference=None, **kwargs):
         seen_styles.append(settings.style)
         if len(seen_styles) == 1:
             controller.set_style("warm")                  # the user clicks while track 1 is being mastered
-        return real_master(audio, settings, reference)
+        return real_master(audio, settings, reference, **kwargs)
 
     monkeypatch.setattr(ctl, "master", master_and_change)
     controller.master_all()
@@ -264,3 +257,28 @@ def test_refresh_uses_the_new_tweaks(controller, files):
     louder = controller.refresh(0, Tweaks(loudness_lufs=-11.0))
     assert abs((louder.gain_db - base.gain_db) - 3.0) < 1.0           # about 3 dB; the limiter makes it inexact
     assert louder.tweaks == Tweaks(loudness_lufs=-11.0)
+
+
+def test_export_name_marks_custom_tweaks_and_each_tracks_own_target(controller, tmp_path):
+    paths = []
+    for i in range(2):
+        path = tmp_path / f"n{i}.wav"
+        save_wav(fake_song(3.0, seed=50 + i), path)
+        paths.append(path)
+    controller.add_files(paths)
+    controller.set_tweaks(0, Tweaks(presence_db=2.0))
+    controller.set_tweaks(1, Tweaks(loudness_lufs=-11.0))
+    controller.master_all()
+    names = sorted(p.name for p in controller.export(None, tmp_path / "out", "wav"))
+    assert names == ["n0_audora_Balanced_-14LUFS_custom.wav", "n1_audora_Balanced_-11LUFS.wav"]
+
+
+def test_each_tracks_knobs_change_its_master(controller, tmp_path):
+    path = tmp_path / "k.wav"
+    save_wav(fake_song(3.0, seed=60), path)
+    controller.add_files([path])
+    controller.master_all()
+    plain = load_audio(controller.items[0].mastered_path).samples.copy()
+    controller.set_tweaks(0, Tweaks(presence_db=4.0, stereo_pct=60.0))
+    controller.master_all()
+    assert not np.allclose(load_audio(controller.items[0].mastered_path).samples, plain)

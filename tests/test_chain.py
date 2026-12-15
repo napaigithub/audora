@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import pytest
 
@@ -134,7 +136,33 @@ def test_music_then_digital_silence_masters_cleanly(seed):
 
 
 def test_master_refuses_to_return_invalid_audio(monkeypatch):
-    import audora.chain as chain
-    monkeypatch.setattr(chain, "saturate", lambda audio, amount: audio.replace(audio.samples * np.float32("nan")))
+    import audora.stream.render as render
+    monkeypatch.setattr(render, "finish_render_measured",
+                        lambda out, ceiling: (out.replace(out.samples * np.float32("nan")), 0.0))
     with pytest.raises(RuntimeError, match="invalid"):
         master(fake_song(5.0))
+
+
+def test_master_with_tweaks_matches_render_to_target():
+    from audora.stream.render import render_to_target
+    from audora.stream.tweaks import Tweaks
+    x = fake_song(8.0, seed=71)
+    t = Tweaks(presence_db=3.0, saturation=0.5)
+    a = master(x, MasterSettings(), tweaks=t)
+    b = render_to_target(x, MasterSettings(), t)
+    assert np.array_equal(a.audio.samples, b.audio.samples)
+
+
+def test_export_of_a_four_minute_song_is_fast():
+    import time
+    x = fake_song(240.0, seed=72)
+    limit = 60.0 if os.environ.get("CI") else 30.0
+    best = float("inf")
+    for _ in range(2):                    # the container's speed varies by about 15% from run to run: best of two
+        start = time.perf_counter()
+        result = master(x)
+        best = min(best, time.perf_counter() - start)
+        assert abs(result.after.loudness_lufs + 14.0) <= 0.3
+        if best < limit:
+            break
+    assert best < limit

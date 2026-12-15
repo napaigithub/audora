@@ -10,7 +10,7 @@ from audora.chain import MasterResult, MasterSettings
 from audora.loudness import integrated_lufs, true_peak_dbtp
 from audora.stream.chain import StreamChain, render_chain
 from audora.stream.plan import build_plan
-from audora.stream.render import (EXCERPT_SECONDS, PreparedTrack, RenderCancelled, find_excerpt, finish_render,
+from audora.stream.render import (EXCERPT_SECONDS, PreparedTrack, RenderCancelled, find_excerpt, finish_render, finish_render_measured,
                                   prepare_track, refresh, render_to_target)
 from audora.stream.tweaks import Tweaks
 from signals import fake_song, music_then_silence, pink_noise, sine, with_lufs
@@ -205,6 +205,30 @@ def test_abrupt_end_cannot_overshoot_the_ceiling():
     raw = render_chain(StreamChain(build_plan(loud, MasterSettings()), Tweaks(), 6.0), cut)
     assert true_peak_dbtp(raw) > -1.0 + 0.01                      # the premise: the bare render overshoots here
     assert true_peak_dbtp(finish_render(raw, -1.0)) <= -1.0 + 0.01
+
+
+def test_finish_render_measured_reports_the_true_peak_of_what_it_returns():
+    sr = 32000
+    loud = Audio(np.clip(fake_song(6.0, sr=sr, seed=1).samples * 4.0, -1.0, 1.0), sr)
+    raw = render_chain(StreamChain(build_plan(loud, MasterSettings()), Tweaks(), 6.0), Audio(loud.samples[:89000], sr))
+    out, peak = finish_render_measured(raw, -1.0)                 # this one is scaled down to the ceiling
+    assert abs(peak - true_peak_dbtp(out)) < 0.01
+    quiet, peak = finish_render_measured(fake_song(3.0, seed=3), 0.0)    # and this one is left as it is
+    assert abs(peak - true_peak_dbtp(quiet)) < 0.01
+
+
+def test_a_master_measures_its_true_peak_only_once(monkeypatch):
+    """The true peak is the slowest measurement of an export: the final analysis must reuse the one already made."""
+    import audora.analysis as analysis
+    import audora.stream.render as render
+    calls = []
+    real = render.true_peak_dbtp
+    monkeypatch.setattr(render, "true_peak_dbtp", lambda a: calls.append(a.frames) or real(a))
+    monkeypatch.setattr(analysis, "_true_peak_dbtp", lambda a: calls.append(-a.frames) or real(a))
+    x = fake_song(8.0, seed=4)
+    render_to_target(x, MasterSettings())
+    assert [c for c in calls if c == x.frames] == [x.frames]      # the finished master: measured once, by finish_render
+    assert [c for c in calls if c == -x.frames] == [-x.frames]    # analyze measured only the input, not the master again
 
 
 def test_finish_render_leaves_a_normal_ending_alone_apart_from_a_short_fade():

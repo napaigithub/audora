@@ -11,10 +11,10 @@ from typing import Callable, Sequence
 
 from audora.analysis import Analysis, analyze
 from audora.audio import Audio, load_audio, output_path, save_mp3, save_wav
+from audora.loudness import integrated_lufs
 from audora.chain import MasterSettings, master
-from audora.preview import loudness_matched_pair
 from audora.stream.render import EXCERPT_SECONDS, PreparedTrack, prepare_track, refresh as refresh_prepared
-from audora.stream.tweaks import Tweaks
+from audora.stream.tweaks import Tweaks, settings_tag
 from audora.styles import STYLES
 from audora.ui.history import History
 
@@ -164,7 +164,7 @@ class AppController:
             if self._cancel:
                 break
             try:
-                result = master(load_audio(item.path), settings, reference)
+                result = master(load_audio(item.path), settings, reference, tweaks=item.tweaks)
                 if self._generation != generation:       # settings changed meanwhile: this master is stale
                     break
                 spill = self.spill_dir / f"{uuid.uuid4().hex}.wav"
@@ -177,11 +177,15 @@ class AppController:
                 progress(done, len(todo))
 
     # -- output ----------------------------------------------------------------------------
-    def preview_pair(self, index: int) -> tuple[Audio, Audio]:
-        item = self.items[index]
-        if item.mastered_path is None:
-            raise ValueError(f"{item.path.name} has not been mastered yet")
-        return loudness_matched_pair(load_audio(item.path), load_audio(item.mastered_path))
+    def _tag_for(self, item: TrackItem) -> str:
+        """The settings part of an exported file name, e.g. "_Balanced_-14LUFS" or "..._custom"."""
+        if item.tweaks.loudness_lufs is not None:
+            target = item.tweaks.loudness_lufs
+        elif self.reference is not None:
+            target = integrated_lufs(self.reference)
+        else:
+            target = self.settings.target_lufs
+        return settings_tag(self.settings.style, target, item.tweaks)
 
     def export(self, index: int | None, out_dir: Path | None, fmt: str) -> list[Path]:
         """Write masters to out_dir (None = next to each source). index None = every mastered track."""
@@ -200,7 +204,7 @@ class AppController:
             try:
                 dest = Path(out_dir) if out_dir is not None else item.path.parent
                 dest.mkdir(parents=True, exist_ok=True)
-                out = output_path(item.path, dest, fmt)
+                out = output_path(item.path, dest, fmt, self._tag_for(item))
                 (save_wav if fmt == "wav" else save_mp3)(load_audio(item.mastered_path), out)
                 written.append(out)
             except Exception as exc:                  # one failing file must not stop the others

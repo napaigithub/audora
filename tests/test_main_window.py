@@ -102,7 +102,7 @@ def test_adding_files_master_and_export(qapp, window, tmp_path):
     assert "After" in window.readout.text()
 
     written = window.export("wav", tmp_path / "out")
-    assert [p.name for p in written] == ["song_audora.wav"]
+    assert [p.name for p in written] == ["song_audora_Balanced_-14LUFS.wav"]
 
 
 def test_reference_can_be_set_and_cleared(window, tmp_path):

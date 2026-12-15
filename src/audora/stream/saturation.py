@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import firwin, lfilter
+from numpy.lib.stride_tricks import sliding_window_view
+from scipy.signal import firwin
 
 from audora.stream.core import QUANTUM, Ramp
 
@@ -48,8 +49,11 @@ class StreamSaturation:
         self._wet(block, np.zeros(block.shape[0]))
 
     def _fir(self, name: str, x: np.ndarray) -> np.ndarray:
-        y, self._zi[name] = lfilter(self._taps[name], [1.0], x, axis=0, zi=self._zi[name])
-        return y
+        taps = self._taps[name]
+        joined = np.concatenate([self._zi[name], x])                # the previous inputs the filter still needs, then this block
+        self._zi[name] = joined[len(x):]
+        windows = sliding_window_view(joined, len(taps), axis=0)    # (frames, channels, taps); one matrix product
+        return windows @ taps[::-1]
 
     def _wet(self, block: np.ndarray, d: np.ndarray) -> np.ndarray:
         """Up to 2x (two phases), shape with tanh, back down to 1x: the polyphase form of

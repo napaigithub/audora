@@ -118,13 +118,13 @@ def _mp3_level(bitrate_kbps: int) -> float:
     return float(np.clip((320 - bitrate_kbps) / (320 - 32), 0.0, 1.0))
 
 
-def output_path(src: Path, out_dir: Path, ext: str) -> Path:
-    """`<stem>_audora.<ext>` in out_dir, numbered `_2`, `_3`... if taken. Never the source."""
+def output_path(src: Path, out_dir: Path, ext: str, tag: str = "") -> Path:
+    """`<stem>_audora<tag>.<ext>` in out_dir, numbered `_2`, `_3`... if taken. Never the source."""
     ext = ext.lstrip(".")
     src = Path(src)
-    candidate = Path(out_dir) / f"{src.stem}_audora.{ext}"
+    candidate = Path(out_dir) / f"{src.stem}_audora{tag}.{ext}"
     n = 2
     while candidate.exists() or candidate == src:
-        candidate = Path(out_dir) / f"{src.stem}_audora_{n}.{ext}"
+        candidate = Path(out_dir) / f"{src.stem}_audora{tag}_{n}.{ext}"
         n += 1
     return candidate
