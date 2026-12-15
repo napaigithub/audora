@@ -42,6 +42,7 @@ def tame_highs(audio: Audio, max_cut_db: float,
     nb = -(-n // hop)
     power = np.pad((band ** 2).sum(axis=1), (0, nb * hop - n)).reshape(nb, hop).mean(axis=1)
     slow = uniform_filter1d(power, size=max(1, int(round(_SLOW_S * 1e3 / _HOP_MS))), mode="nearest")
+    slow = np.maximum(slow, 0.0)        # the running sum can leave tiny negatives after loud passages
     excess_db = 10 * np.log10((power + 1e-20) / (slow + 1e-20))
     target = np.clip(excess_db - _TRIGGER_DB, 0.0, max_cut_db)
 

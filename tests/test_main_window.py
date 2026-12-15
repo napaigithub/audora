@@ -19,6 +19,13 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+def _settle(qapp, window):
+    """Wait for the window's background job and deliver its 'finished' signal."""
+    if window.worker_thread is not None:
+        window.worker_thread.wait(60000)
+    qapp.processEvents()
+
+
 @pytest.fixture
 def window(qapp):
     w = MainWindow(AppController())
@@ -50,6 +57,7 @@ def test_adding_files_master_and_export(qapp, window, tmp_path):
     bad = tmp_path / "bad.wav"
     bad.write_text("x")
     window.add_paths([good, bad])
+    _settle(qapp, window)
     assert window.track_list.count() == 2
     assert "bad.wav" in window.track_list.item(1).text()
 
@@ -68,9 +76,9 @@ def test_preview_toggle_does_not_crash_without_audio(qapp, window, tmp_path):
     good = tmp_path / "song.wav"
     save_wav(fake_song(3.0), good)
     window.add_paths([good])
+    _settle(qapp, window)
     window.start_mastering()
-    window.worker_thread.wait(60000)
-    qapp.processEvents()
+    _settle(qapp, window)
     window.track_list.setCurrentRow(0)
     window.preview_button.setChecked(True)
     window.preview_button.setChecked(False)
@@ -97,3 +105,40 @@ def test_bad_reference_shows_a_message_and_keeps_state(window, tmp_path):
     window.set_reference(bad)
     assert window.controller.reference is None
     assert "bad.wav" in window.warnings_label.text()
+
+
+def test_controls_are_locked_while_a_job_runs(qapp, window, tmp_path):
+    good = tmp_path / "song.wav"
+    save_wav(fake_song(3.0), good)
+    window.add_paths([good])
+    locked = [window.style_buttons["Warm"], window.target_combo, window.reference_button,
+              window.master_button, window.export_wav_button, window.export_mp3_button, window.preview_button]
+    assert not any(w.isEnabled() for w in locked)            # adding (analysis) is itself a running job
+    _settle(qapp, window)
+    assert window.style_buttons["Warm"].isEnabled() and window.target_combo.isEnabled()
+    window.start_mastering()
+    assert not window.style_buttons["Warm"].isEnabled() and not window.master_button.isEnabled()
+    _settle(qapp, window)
+    assert window.style_buttons["Warm"].isEnabled() and window.master_button.isEnabled()
+
+
+def test_closing_while_mastering_does_not_crash(tmp_path):
+    import subprocess, sys, textwrap
+    song = tmp_path / "long.wav"
+    save_wav(fake_song(40.0), song)
+    script = textwrap.dedent(f"""
+        import os, sys
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        from PySide6.QtWidgets import QApplication
+        from audora.ui.controller import AppController
+        from audora.ui.main_window import MainWindow
+        app = QApplication([])
+        window = MainWindow(AppController())
+        window.controller.add_files([r"{song}"])
+        window.start_mastering()
+        window.close()
+        print("closed cleanly")
+    """)
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stderr[-400:]
+    assert "closed cleanly" in run.stdout

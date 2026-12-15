@@ -60,17 +60,18 @@ class DropZone(QLabel):
             self.files_dropped.emit(paths)
 
 
-class MasterWorker(QObject):
+class _Job(QObject):
+    """Runs one function on a background thread, reporting progress."""
     progress = Signal(int, int)
     finished = Signal()
 
-    def __init__(self, controller: AppController) -> None:
+    def __init__(self, fn) -> None:
         super().__init__()
-        self._controller = controller
+        self._fn = fn
 
     def run(self) -> None:
         try:
-            self._controller.master_all(lambda done, total: self.progress.emit(done, total))
+            self._fn(lambda done, total: self.progress.emit(done, total))
         finally:
             self.finished.emit()
 
@@ -80,7 +81,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.controller = controller
         self.worker_thread: QThread | None = None
-        self._worker: MasterWorker | None = None
+        self._worker: _Job | None = None
+        self._busy = False
+        self._on_done = None
         self._player = None
         self._audio_out = None
         self._preview_files: dict[str, Path] = {}
@@ -96,10 +99,10 @@ class MainWindow(QMainWindow):
 
         self.drop_zone = DropZone()
         self.drop_zone.files_dropped.connect(self.add_paths)
-        add_button = QPushButton("Add files…")
-        add_button.clicked.connect(self._browse)
+        self.add_button = QPushButton("Add files…")
+        self.add_button.clicked.connect(self._browse)
         layout.addWidget(self.drop_zone)
-        layout.addWidget(add_button, alignment=Qt.AlignLeft)
+        layout.addWidget(self.add_button, alignment=Qt.AlignLeft)
 
         self.track_list = QListWidget()
         self.track_list.currentRowChanged.connect(lambda _row: self._show_selection())
@@ -191,6 +194,49 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(root)
         self.statusBar().showMessage("Drop one or more Suno tracks to begin")
+        self._lockable = [self.add_button, *self.style_buttons.values(), self.target_combo, self.custom_target,
+                          self.reference_button, self.clear_reference_button, self.master_button,
+                          self.preview_button, self.ab_button, self.export_wav_button, self.export_mp3_button]
+
+    # -- background jobs: the window stays responsive and nothing can be changed mid-run ----------
+    def _set_locked(self, locked: bool) -> None:
+        self.drop_zone.setAcceptDrops(not locked)
+        for widget in self._lockable:
+            widget.setEnabled(not locked)
+        if not locked:
+            self.custom_target.setEnabled(self.target_combo.currentIndex() >= len(TARGET_CHOICES))
+            self.clear_reference_button.setEnabled(self.controller.reference_name is not None)
+            self.export_mp3_button.setEnabled(bool(mp3_supported() or shutil.which("ffmpeg")))
+
+    def _start_job(self, fn, on_done) -> bool:
+        if self._busy:
+            self.statusBar().showMessage("Please wait for the current job to finish")
+            return False
+        self._busy = True
+        self._on_done = on_done
+        self._set_locked(True)
+        self.progress_bar.setMaximum(1)
+        self.progress_bar.setValue(0)
+        thread = QThread(self)
+        job = _Job(fn)
+        job.moveToThread(thread)
+        thread.started.connect(job.run)
+        job.progress.connect(self._on_progress)
+        # quit() is thread-safe; connect directly so the thread ends even if the UI thread is busy
+        job.finished.connect(thread.quit, Qt.DirectConnection)
+        job.finished.connect(self._job_finished)          # bound method: runs on the UI thread
+        self.worker_thread, self._worker = thread, job
+        thread.start()
+        return True
+
+    def _job_finished(self) -> None:
+        self._busy = False
+        self._set_locked(False)
+        self.progress_bar.setMaximum(1)
+        self.progress_bar.setValue(1)
+        done, self._on_done = self._on_done, None
+        if done is not None:
+            done()
 
     # -- loading and settings ----------------------------------------------------------------
     def _browse(self) -> None:
@@ -199,11 +245,17 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(n) for n in names])
 
     def add_paths(self, paths: Sequence[Path]) -> None:
+        found = expand_paths(paths)
         first_new = len(self.controller.items)
-        self.controller.add_files(expand_paths(paths))
-        self._refresh_list()
-        if len(self.controller.items) > first_new:
-            self.track_list.setCurrentRow(first_new)
+
+        def finished() -> None:
+            self._refresh_list()
+            if len(self.controller.items) > first_new:
+                self.track_list.setCurrentRow(first_new)
+            self.statusBar().showMessage(f"Added {len(found)} file(s). Press Master when ready.")
+
+        self.statusBar().showMessage("Analyzing…")
+        self._start_job(lambda progress: self.controller.add_files(found, progress), finished)
 
     def _browse_reference(self) -> None:
         name, _ = QFileDialog.getOpenFileName(self, "Choose a reference track", "", "Audio (*.wav *.mp3 *.flac)")
@@ -274,30 +326,18 @@ class MainWindow(QMainWindow):
 
     # -- mastering (on a worker thread so the window stays responsive) -----------------------
     def start_mastering(self) -> None:
-        if self.worker_thread is not None and self.worker_thread.isRunning():
+        if self._busy:
             return
         self._stop_preview()
-        self.master_button.setEnabled(False)
-        self.progress_bar.setValue(0)
+        self.preview_button.setChecked(False)
         self.statusBar().showMessage("Mastering…")
-        self.worker_thread = QThread(self)
-        self._worker = MasterWorker(self.controller)
-        self._worker.moveToThread(self.worker_thread)
-        self.worker_thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(self._on_mastered)
-        # quit() is thread-safe; connect directly so the thread ends even if the UI thread is busy
-        self._worker.finished.connect(self.worker_thread.quit, Qt.DirectConnection)
-        self.worker_thread.start()
+        self._start_job(lambda progress: self.controller.master_all(progress), self._on_mastered)
 
     def _on_progress(self, done: int, total: int) -> None:
         self.progress_bar.setMaximum(max(total, 1))
         self.progress_bar.setValue(done)
 
     def _on_mastered(self) -> None:
-        self.master_button.setEnabled(True)
-        self.progress_bar.setMaximum(1)
-        self.progress_bar.setValue(1)
         self.statusBar().showMessage("Done. Preview with A/B, then export.")
         self._refresh_list()
 
@@ -372,10 +412,19 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Export failed", str(exc))
             return []
-        self.statusBar().showMessage(f"Saved {len(written)} file(s) to {out_dir}")
+        message = f"Saved {len(written)} file(s) to {out_dir}"
+        if self.controller.export_failures:
+            self.warnings_label.setText("Not exported:\n" + "\n".join(self.controller.export_failures))
+            message += f" ({len(self.controller.export_failures)} failed)"
+        self.statusBar().showMessage(message)
         return written
 
     def closeEvent(self, event) -> None:
+        self.hide()
+        self.controller.cancel()                      # stop after the track being mastered
+        if self.worker_thread is not None and self.worker_thread.isRunning():
+            self.worker_thread.quit()
+            self.worker_thread.wait()                 # never delete the working folder under a running job
         self._stop_preview()
         self.controller.close()
         super().closeEvent(event)

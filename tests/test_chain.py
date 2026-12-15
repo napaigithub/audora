@@ -6,7 +6,7 @@ from audora.audio import Audio
 from audora.chain import MasterResult, MasterSettings, master
 from audora.loudness import integrated_lufs
 from audora.styles import STYLES, TARGETS
-from signals import fake_song, sine
+from signals import fake_song, music_then_silence, sine
 
 
 def _loud_input() -> Audio:
@@ -123,3 +123,18 @@ def test_original_not_mutated():
     snapshot = x.samples.copy()
     master(x)
     assert np.array_equal(x.samples, snapshot)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_music_then_digital_silence_masters_cleanly(seed):
+    result = master(music_then_silence(seed))
+    assert np.isfinite(result.audio.samples).all()
+    assert np.max(np.abs(result.audio.samples[-22050:])) < 1e-3          # the silent tail stays silent
+    assert abs(result.after.loudness_lufs + 14.0) <= 0.3
+
+
+def test_master_refuses_to_return_invalid_audio(monkeypatch):
+    import audora.chain as chain
+    monkeypatch.setattr(chain, "saturate", lambda audio, amount: audio.replace(audio.samples * np.float32("nan")))
+    with pytest.raises(RuntimeError, match="invalid"):
+        master(fake_song(5.0))

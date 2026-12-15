@@ -72,3 +72,13 @@ def test_mono_input_unchanged_by_both():
     assert np.array_equal(adjust_stereo(x, width=1.3).samples, x.samples)
     assert saturate(x, 0.0).samples.shape == (x.frames, 1)
     assert saturate(x, 0.5).samples.shape == (x.frames, 1)
+
+
+@pytest.mark.parametrize("freq,max_leak_db", [(300, -25.0), (1000, -40.0)])
+def test_panned_instruments_keep_their_side(freq, max_leak_db):
+    left = sine(freq, 2.0, channels=1).samples
+    x = Audio(np.hstack([left, np.zeros_like(left)]), 44100)             # hard left
+    y = adjust_stereo(x, width=1.0)
+    rms = lambda a: np.sqrt(np.mean(a[44100:].astype(np.float64) ** 2))
+    leak_db = 20 * math.log10(rms(y.samples[:, 1]) / rms(y.samples[:, 0]))
+    assert leak_db < max_leak_db

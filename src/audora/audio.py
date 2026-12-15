@@ -1,6 +1,7 @@
 """Audio container and file input/output."""
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from scipy.signal import resample_poly
 
 MIN_SAMPLE_RATE = 32000
 MAX_SAMPLE_RATE = 96000
@@ -71,7 +73,30 @@ def mp3_supported() -> bool:
     return "MP3" in sf.available_formats()
 
 
+def _mp3_ready(audio: Audio) -> Audio:
+    """MP3 supports at most 48 kHz: bring 88.2/96 kHz (and other high rates) down by resampling."""
+    if audio.sr <= 48000:
+        return audio
+    target = 44100 if audio.sr % 44100 == 0 else 48000
+    g = math.gcd(target, audio.sr)
+    x = resample_poly(audio.samples.astype(np.float64), target // g, audio.sr // g, axis=0)
+    peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if peak > 0.999:
+        x *= 0.999 / peak
+    return Audio(x.astype(np.float32), target)
+
+
 def save_mp3(audio: Audio, path: str | Path, bitrate_kbps: int = 320) -> None:
+    audio = _mp3_ready(audio)
+    path = Path(path)
+    try:
+        _write_mp3(audio, path, bitrate_kbps)
+    except Exception:
+        path.unlink(missing_ok=True)                  # never leave a half-written file behind
+        raise
+
+
+def _write_mp3(audio: Audio, path: Path, bitrate_kbps: int) -> None:
     if mp3_supported():
         with sf.SoundFile(str(path), "w", samplerate=audio.sr, channels=audio.channels,
                           format="MP3", bitrate_mode="CONSTANT",

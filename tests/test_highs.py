@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from audora.dsp.highs import HARSH_FLOOR_DB, HARSH_FULL_DB, scale_deharsh, tame_highs
-from signals import make_analysis, pink_noise, sine
+from signals import make_analysis, music_then_silence, pink_noise, sine
 
 
 def _band_energy_db(audio, lo, hi):
@@ -59,3 +59,9 @@ def test_scale_deharsh_mapping():
     assert scale_deharsh(make_analysis(harshness_db=HARSH_FULL_DB), 4.0) == 4.0
     assert scale_deharsh(make_analysis(harshness_db=HARSH_FULL_DB + 5), 4.0) == 4.0
     assert abs(scale_deharsh(make_analysis(harshness_db=mid), 4.0) - 2.0) < 1e-9
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_silence_after_music_stays_finite(seed):
+    y = tame_highs(music_then_silence(seed), max_cut_db=4.0)
+    assert np.isfinite(y.samples).all()

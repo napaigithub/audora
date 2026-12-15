@@ -34,17 +34,23 @@ class AppController:
         self.settings = MasterSettings()
         self.reference: Audio | None = None
         self.reference_name: str | None = None
+        self.export_failures: list[str] = []
+        self._cancel = False
+        self._generation = 0                      # bumps whenever settings change and results go stale
         self.spill_dir = Path(tempfile.mkdtemp(prefix="audora-"))
 
     # -- loading ---------------------------------------------------------------------------
-    def add_files(self, paths: Sequence[Path]) -> None:
-        for path in paths:
+    def add_files(self, paths: Sequence[Path],
+                  progress: Callable[[int, int], None] | None = None) -> None:
+        for done, path in enumerate(paths, start=1):
             item = TrackItem(Path(path))
             try:
                 item.analysis = analyze(load_audio(item.path))
             except Exception as exc:
                 item.error = str(exc) or type(exc).__name__
             self.items.append(item)
+            if progress:
+                progress(done, len(paths))
 
     # -- settings --------------------------------------------------------------------------
     def set_style(self, name: str) -> None:
@@ -73,6 +79,7 @@ class AppController:
 
     def _discard_results(self) -> None:
         """Masters made with old settings are stale; drop them (the originals stay loaded)."""
+        self._generation += 1
         for item in self.items:
             if item.mastered_path is not None:
                 item.mastered_path.unlink(missing_ok=True)
@@ -81,11 +88,21 @@ class AppController:
                 item.error = None
 
     # -- mastering -------------------------------------------------------------------------
+    def cancel(self) -> None:
+        """Ask a running master_all to stop after the track it is on."""
+        self._cancel = True
+
     def master_all(self, progress: Callable[[int, int], None] | None = None) -> None:
+        self._cancel = False
+        generation, settings, reference = self._generation, self.settings, self.reference
         todo = [i for i in self.items if i.analysis is not None and i.mastered_path is None]
         for done, item in enumerate(todo, start=1):
+            if self._cancel:
+                break
             try:
-                result = master(load_audio(item.path), self.settings, self.reference)
+                result = master(load_audio(item.path), settings, reference)
+                if self._generation != generation:       # settings changed meanwhile: this master is stale
+                    break
                 spill = self.spill_dir / f"{uuid.uuid4().hex}.wav"
                 save_wav(result.audio, spill, subtype="FLOAT")
                 item.mastered_path, item.after = spill, result.after
@@ -109,16 +126,23 @@ class AppController:
             raise ValueError(f"Unknown export format {fmt!r}; choose one of {list(_FORMATS)}")
         chosen = self.items if index is None else [self.items[index]]
         written: list[Path] = []
+        self.export_failures = []
         for item in chosen:
             if item.mastered_path is None:
                 if index is not None:
                     raise ValueError(f"{item.path.name} has not been mastered yet")
                 continue
-            dest = Path(out_dir) if out_dir is not None else item.path.parent
-            dest.mkdir(parents=True, exist_ok=True)
-            out = output_path(item.path, dest, fmt)
-            (save_wav if fmt == "wav" else save_mp3)(load_audio(item.mastered_path), out)
-            written.append(out)
+            out = None
+            try:
+                dest = Path(out_dir) if out_dir is not None else item.path.parent
+                dest.mkdir(parents=True, exist_ok=True)
+                out = output_path(item.path, dest, fmt)
+                (save_wav if fmt == "wav" else save_mp3)(load_audio(item.mastered_path), out)
+                written.append(out)
+            except Exception as exc:                  # one failing file must not stop the others
+                if out is not None:
+                    out.unlink(missing_ok=True)       # no half-written file left in the way
+                self.export_failures.append(f"{item.path.name}: {exc}")
         return written
 
     def close(self) -> None:

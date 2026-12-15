@@ -65,6 +65,15 @@ def fake_song(dur: float = 20.0, sr: int = 44100, seed: int = 0) -> Audio:
     return Audio(x.astype(np.float32), sr)
 
 
+def music_then_silence(seed: int, dur: float = 12.0, tail: float = 2.0, sr: int = 44100) -> Audio:
+    """Noise that fades out over its last third, followed by `tail` seconds of digital silence."""
+    x = pink_noise(dur, sr=sr, dbfs=-10.0, seed=seed)
+    samples = x.samples.copy()
+    n = samples.shape[0]
+    samples[2 * n // 3:] *= np.linspace(1.0, 0.0, n - 2 * n // 3)[:, None]
+    return Audio(np.vstack([samples, np.zeros((int(tail * sr), samples.shape[1]), np.float32)]), sr)
+
+
 def with_lufs(audio: Audio, lufs: float) -> Audio:
     """Scale audio by a plain gain so its integrated loudness is `lufs`."""
     from audora.loudness import integrated_lufs

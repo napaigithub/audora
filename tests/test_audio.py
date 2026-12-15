@@ -66,3 +66,13 @@ def test_mp3_round_trip(tmp_path):
     y = load_audio(p)
     assert y.sr == x.sr
     assert abs(y.duration_s - x.duration_s) < 0.1
+
+
+@pytest.mark.skipif(not mp3_supported(), reason="no MP3 encoder available")
+@pytest.mark.parametrize("sr,expected", [(96000, 48000), (88200, 44100)])
+def test_mp3_from_high_sample_rate_is_resampled(tmp_path, sr, expected):
+    x = sine(440, 2.0, sr=sr)
+    p = tmp_path / "hi.mp3"
+    save_mp3(x, p)
+    y = load_audio(p)
+    assert y.sr == expected and abs(y.duration_s - 2.0) < 0.15

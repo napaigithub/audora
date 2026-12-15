@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from audora.audio import load_audio, save_wav
@@ -97,3 +99,76 @@ def test_close_removes_the_spill_folder(files):
     assert spill.exists()
     c.close()
     assert not spill.exists()
+
+
+def _two_mastered(controller, tmp_path):
+    paths = []
+    for i, name in enumerate(("one.wav", "two.wav")):
+        path = tmp_path / name
+        save_wav(fake_song(3.0, seed=10 + i), path)
+        paths.append(path)
+    controller.add_files(paths)
+    controller.master_all()
+    return paths
+
+
+def test_export_continues_after_a_failure_and_leaves_no_partial_file(controller, tmp_path, monkeypatch):
+    import audora.ui.controller as ctl
+    _two_mastered(controller, tmp_path)
+    calls = []
+
+    def flaky_mp3(audio, path):
+        calls.append(path)
+        Path(path).write_bytes(b"")                       # opening the file creates it, then it fails
+        if len(calls) == 1:
+            raise RuntimeError("encoder exploded")
+        Path(path).write_bytes(b"ok")
+
+    monkeypatch.setattr(ctl, "save_mp3", flaky_mp3)
+    written = controller.export(None, tmp_path / "out", "mp3")
+    assert [p.name for p in written] == ["two_audora.mp3"]
+    assert len(controller.export_failures) == 1 and "one.wav" in controller.export_failures[0]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["two_audora.mp3"]
+
+
+def test_settings_changed_during_mastering_discards_the_stale_run(controller, tmp_path, monkeypatch):
+    import audora.ui.controller as ctl
+    paths = []
+    for i in range(2):
+        path = tmp_path / f"s{i}.wav"
+        save_wav(fake_song(3.0, seed=20 + i), path)
+        paths.append(path)
+    controller.add_files(paths)
+    real_master, seen_styles = ctl.master, []
+
+    def master_and_change(audio, settings, reference=None):
+        seen_styles.append(settings.style)
+        if len(seen_styles) == 1:
+            controller.set_style("warm")                  # the user clicks while track 1 is being mastered
+        return real_master(audio, settings, reference)
+
+    monkeypatch.setattr(ctl, "master", master_and_change)
+    controller.master_all()
+    assert all(item.mastered_path is None and item.after is None for item in controller.items)
+    assert not [p for p in controller.spill_dir.glob("*.wav")]          # no orphaned masters on disk
+    assert controller.settings.style == "warm"
+
+
+def test_cancel_stops_after_the_current_track(controller, tmp_path):
+    paths = []
+    for i in range(3):
+        path = tmp_path / f"c{i}.wav"
+        save_wav(fake_song(3.0, seed=30 + i), path)
+        paths.append(path)
+    controller.add_files(paths)
+    controller.master_all(lambda done, total: controller.cancel())
+    assert controller.items[0].mastered_path is not None
+    assert controller.items[1].mastered_path is None and controller.items[2].mastered_path is None
+    controller.master_all()                                 # a later run starts fresh and finishes the rest
+    assert all(item.mastered_path is not None for item in controller.items)
+
+
+def test_add_files_reports_progress(controller, files):
+    calls = []
+    controller.add_files(list(files), lambda done, total: calls.append((done, total)))
+    assert calls == [(1, 2), (2, 2)]

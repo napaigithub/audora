@@ -92,4 +92,6 @@ def master(audio: Audio, settings: MasterSettings = MasterSettings(),
     if before.correlation < 0.0:
         warnings.append("Mono playback may sound thin: left and right are partly out of phase")
 
+    if not np.isfinite(out.samples).all():
+        raise RuntimeError("Mastering produced invalid audio (NaN or infinity); nothing was written")
     return MasterResult(audio=out, before=before, after=analyze(out), warnings=warnings)
