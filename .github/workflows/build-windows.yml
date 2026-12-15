@@ -26,7 +26,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
 
       - name: Build AUDORA.exe
-        run: pyinstaller --noconfirm --windowed --name AUDORA --paths src --collect-submodules audora packaging/run_audora.py
+        run: pyinstaller --noconfirm --windowed --name AUDORA --icon packaging/audora.ico --paths src --collect-submodules audora --collect-data audora --collect-all sounddevice packaging/run_audora.py
 
       - name: Self-test the built app
         shell: pwsh
