@@ -6,10 +6,39 @@ from typing import Protocol
 import numpy as np
 from scipy.signal import sosfilt
 
+def _check_kernel(kernel) -> bool:
+    """True when a low-level filter kernel gives exactly what SciPy's public sosfilt gives, on a small
+    test signal with a carried-over state. Guards against a SciPy that keeps the private function but
+    changes its arguments or its state layout."""
+    try:
+        rng = np.random.default_rng(7)
+        sos = np.array([[0.2, 0.4, 0.2, 1.0, -0.3, 0.1], [0.9, -1.2, 0.5, 1.0, -0.4, 0.2]])
+        x = rng.standard_normal((2, 64))
+        expected = sosfilt(sos, x, axis=-1)
+        got, zi = x.copy(), np.zeros((2, 2, 2))
+        kernel(sos, got, zi)
+        first = np.array_equal(np.isfinite(got), np.isfinite(expected)) and np.allclose(got, expected, atol=1e-12)
+        more = rng.standard_normal((2, 64))                         # the state must carry over correctly too
+        expected2, _ = sosfilt(sos, more, axis=-1, zi=sosfilt_zi_like(sos, x))
+        got2 = more.copy()
+        kernel(sos, got2, zi)
+        return bool(first and np.allclose(got2, expected2, atol=1e-12))
+    except Exception:
+        return False
+
+
+def sosfilt_zi_like(sos: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """The filter state (public layout (sections, channels, 2)) left behind by filtering x from rest."""
+    zi = np.zeros((sos.shape[0], x.shape[0], 2))
+    _, zi = sosfilt(sos, x, axis=-1, zi=zi)
+    return zi
+
+
 try:        # SciPy's own low-level filter loop; calling it directly skips ~20 us of argument checks per call
-    from scipy.signal._sosfilt import _sosfilt as _KERNEL
+    from scipy.signal._sosfilt import _sosfilt as _kernel_candidate
 except Exception:  # pragma: no cover - a SciPy without it simply uses the public function
-    _KERNEL = None
+    _kernel_candidate = None
+_KERNEL = _kernel_candidate if _kernel_candidate is not None and _check_kernel(_kernel_candidate) else None
 
 QUANTUM = 128          # every stage processes blocks whose length is a multiple of this
 

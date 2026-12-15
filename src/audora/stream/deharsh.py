@@ -26,6 +26,8 @@ class StreamDeHarsh:
         self.sr, self.channels = sr, channels
         lo, hi = self._clamp(*band_hz)
         self._xo = StreamCrossover3(sr, channels, lo, hi)
+        ramp_frames = int(round(_CUT_RAMP_S * sr))
+        self._lo, self._hi = Ramp(math.log(lo), ramp_frames), Ramp(math.log(hi), ramp_frames)   # in log-frequency
         self._max_cut = Ramp(max_cut_db, int(round(_CUT_RAMP_S * sr)))
         rate = sr / _HOP
         self._att = math.exp(-1.0 / (_ATTACK_MS * 1e-3 * rate))
@@ -42,7 +44,10 @@ class StreamDeHarsh:
         self._max_cut.set(max(0.0, db))
 
     def set_band(self, lo_hz: float, hi_hz: float) -> None:
-        self._xo.retune(*self._clamp(lo_hz, hi_hz))
+        """Move the band; the crossover glides there over 30 ms (a jump of the filters makes clicks)."""
+        lo, hi = self._clamp(lo_hz, hi_hz)
+        self._lo.set(math.log(lo))
+        self._hi.set(math.log(hi))
 
     def reset(self) -> None:
         self._xo.reset()
@@ -50,10 +55,21 @@ class StreamDeHarsh:
         self._g = 0.0                        # smoothed cut in dB at the end of the last hop
         self.current_cut_db = 0.0
 
+    def _split(self, block: np.ndarray):
+        """The three bands; while the band is gliding the crossover is retuned every hop."""
+        if not (self._lo.active or self._hi.active):
+            return self._xo.split(block)
+        pieces = []
+        for start in range(0, block.shape[0], _HOP):
+            lo, hi = self._lo.take(_HOP)[-1], self._hi.take(_HOP)[-1]
+            self._xo.retune(math.exp(lo), math.exp(hi))
+            pieces.append(self._xo.split(block[start:start + _HOP]))
+        return tuple(np.vstack([p[k] for p in pieces]) for k in range(3))
+
     def process(self, block: np.ndarray) -> np.ndarray:
         n = block.shape[0]
         assert n % QUANTUM == 0
-        low, mid, high = self._xo.split(block)
+        low, mid, high = self._split(block)
         nb = n // _HOP
         power = (mid * mid).sum(axis=1).reshape(nb, _HOP).mean(axis=1)
         max_cut = self._max_cut.take(n)[_HOP - 1::_HOP]

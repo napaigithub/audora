@@ -7,10 +7,11 @@ import pytest
 from audora.analysis import analyze
 from audora.audio import Audio
 from audora.chain import MasterResult, MasterSettings
-from audora.loudness import integrated_lufs
+from audora.loudness import integrated_lufs, true_peak_dbtp
 from audora.stream.chain import StreamChain, render_chain
-from audora.stream.render import (EXCERPT_SECONDS, PreparedTrack, find_excerpt, prepare_track,
-                                  refresh, render_to_target)
+from audora.stream.plan import build_plan
+from audora.stream.render import (EXCERPT_SECONDS, PreparedTrack, RenderCancelled, find_excerpt, finish_render,
+                                  prepare_track, refresh, render_to_target)
 from audora.stream.tweaks import Tweaks
 from signals import fake_song, music_then_silence, pink_noise, sine, with_lufs
 
@@ -167,11 +168,24 @@ def test_refresh_tracks_the_loudness_change_of_a_knob(song):
     assert abs(integrated_lufs(out) + 14.0) <= 0.5
 
 
-def test_loudness_knob_shifts_the_gain_by_exactly_the_target_difference(song):
+def test_loudness_knob_lands_on_the_new_target_even_when_the_limiter_works(song):
+    """Review finding: adding exactly the target difference in dB was 0.5 LU off at -10 LUFS."""
     prepared = prepare_track(song, MasterSettings())
-    louder = refresh(song, prepared, Tweaks(loudness_lufs=-11.0))
-    assert louder.gain_db - prepared.gain_db == pytest.approx(3.0, abs=1e-9)
-    assert louder.makeups_db == prepared.makeups_db
+    for target in (-11.0, -10.0):
+        new = refresh(song, prepared, Tweaks(loudness_lufs=target))
+        assert new.makeups_db == prepared.makeups_db
+        out = render_chain(StreamChain(new.plan, new.tweaks, new.gain_db, new.makeups_db), song)
+        assert abs(integrated_lufs(out) - target) <= 0.3, target
+
+
+def test_an_unreachable_loudness_is_approached_as_far_as_the_exact_export_gets(song):
+    """-8 LUFS cannot be reached under the ceiling on this material: the live estimate must not claim more
+    than the exact export achieves (and must not fall short of it by much)."""
+    prepared = prepare_track(song, MasterSettings())
+    new = refresh(song, prepared, Tweaks(loudness_lufs=-8.0))
+    live = integrated_lufs(render_chain(StreamChain(new.plan, new.tweaks, new.gain_db, new.makeups_db), song))
+    exact = render_to_target(song, MasterSettings(), Tweaks(loudness_lufs=-8.0)).after.loudness_lufs
+    assert abs(live - exact) <= 0.5
 
 
 def test_render_to_target_with_tweaks_and_a_prepared_track(song):
@@ -181,3 +195,44 @@ def test_render_to_target_with_tweaks_and_a_prepared_track(song):
     assert abs(r.after.loudness_lufs + 14.0) <= 0.3
     plain = render_to_target(song, MasterSettings())
     assert not np.allclose(r.audio.samples, plain.audio.samples)
+
+
+def test_abrupt_end_cannot_overshoot_the_ceiling():
+    """Review finding: the chain's tail is cut at the input length, leaving a step the limiter never saw."""
+    sr = 32000
+    loud = Audio(np.clip(fake_song(6.0, sr=sr, seed=1).samples * 4.0, -1.0, 1.0), sr)
+    cut = Audio(loud.samples[:89000], sr)
+    raw = render_chain(StreamChain(build_plan(loud, MasterSettings()), Tweaks(), 6.0), cut)
+    assert true_peak_dbtp(raw) > -1.0 + 0.01                      # the premise: the bare render overshoots here
+    assert true_peak_dbtp(finish_render(raw, -1.0)) <= -1.0 + 0.01
+
+
+def test_finish_render_leaves_a_normal_ending_alone_apart_from_a_short_fade():
+    x = fake_song(5.0, seed=2)
+    out = finish_render(x, 0.0)
+    assert np.array_equal(out.samples[:-200], x.samples[:-200]) and abs(out.samples[-1]).max() < 1e-3
+
+
+def test_render_to_target_holds_the_ceiling_at_abrupt_ends():
+    sr = 32000
+    loud = Audio(np.clip(fake_song(6.0, sr=sr, seed=1).samples * 4.0, -1.0, 1.0), sr)
+    for n in (88000, 88500, 89000, 89500, 90000):
+        r = render_to_target(Audio(loud.samples[:n], sr), MasterSettings(target_lufs=-9.0))
+        assert r.after.true_peak_dbtp <= -1.0 + 0.01, n
+
+
+def test_cancelling_raises_instead_of_returning_partial_audio(song):
+    with pytest.raises(RenderCancelled):
+        render_to_target(song, MasterSettings(), cancel=lambda: True)
+    with pytest.raises(RenderCancelled):
+        prepare_track(song, MasterSettings(), cancel=lambda: True)
+    flag = []
+    with pytest.raises(RenderCancelled):                          # cancelled part-way through the final pass
+        render_to_target(song, MasterSettings(), progress=lambda done, total: flag.append(1),
+                         cancel=lambda: len(flag) >= 2)
+
+
+def test_render_to_target_notices_changed_settings(song):
+    prepared = prepare_track(song, MasterSettings())
+    r = render_to_target(song, MasterSettings(target_lufs=-10.0), prepared=prepared)
+    assert abs(r.after.loudness_lufs + 10.0) <= 0.3

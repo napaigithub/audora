@@ -91,3 +91,15 @@ def test_the_direct_kernel_and_the_public_function_agree(monkeypatch):
     monkeypatch.setattr(core, "_KERNEL", None)
     slow = run_stage(StreamSOS(sos, 2), x)
     assert np.max(np.abs(fast - slow)) < 1e-12
+
+
+def test_the_kernel_self_check_trusts_the_real_one_and_rejects_bad_ones():
+    """Review finding: a future SciPy could keep the private function but change what it does."""
+    assert core._KERNEL is None or core._check_kernel(core._KERNEL)
+    assert not core._check_kernel(lambda sos, x, zi: None)                    # does nothing: output is wrong
+    def broken(sos, x, zi):
+        raise ValueError("signature changed")
+    assert not core._check_kernel(broken)
+    def scaled(sos, x, zi):
+        x *= 1.001                                                           # runs, but gives the wrong numbers
+    assert not core._check_kernel(scaled)

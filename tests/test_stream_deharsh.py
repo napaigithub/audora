@@ -90,3 +90,24 @@ def test_mono_and_other_sample_rates(sr, channels):
     x = pink_noise(3.0, sr=sr, channels=channels, dbfs=-20.0).samples.astype(np.float64)
     y = run_stage(StreamDeHarsh(sr, channels, max_cut_db=4.0), x)
     assert y.shape == x.shape and np.isfinite(y).all()
+
+
+def test_sweeping_the_band_does_not_click_even_with_the_cut_off():
+    """Review finding: moving the de-esser Frequency knob made ticks. Instant retuning left about -70 dBFS of
+    artefacts above 12 kHz; gliding the band over 30 ms leaves about -92 dBFS."""
+    sr = 44100
+    t = np.arange(2 * sr) / sr
+    tone = (0.1 * np.sin(2 * np.pi * 440 * t) + 0.05 * np.sin(2 * np.pi * 6500 * t))[:, None] * np.ones((1, 2))
+    d = StreamDeHarsh(sr, 2, band_hz=(2700.0, 6000.0), max_cut_db=0.0)
+    blocks = len(tone) // 1024
+    out = []
+    for i in range(blocks):
+        f = 4000.0 + 6000.0 * i / blocks
+        if i > 0:
+            d.set_band(f / 1.5, min(f * 1.5, 0.9 * sr / 2))           # the knob moves once per block
+        out.append(d.process(tone[i * 1024:(i + 1) * 1024]))
+    y = np.vstack(out)[:, 0]
+    spec = np.fft.rfft(y * np.hanning(len(y)))                       # window first: no wrap-around at the edges
+    spec[np.fft.rfftfreq(len(y), 1 / sr) <= 12000] = 0               # keep only what a click would add
+    residue = np.fft.irfft(spec, len(y))[2048:-2048]
+    assert 20 * math.log10(np.max(np.abs(residue)) + 1e-12) < -80.0
