@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
-from scipy.signal import butter, sosfilt
+from scipy.signal import sosfilt
 
 from audora.analysis import Analysis
 from audora.audio import Audio
+from audora.dsp.filters import lr4_sos
 
 BACKOFF_CREST_DB = 9.0           # crest below this = "already limited": ratios forced to 1.0
 CROSSOVERS_HZ = (200.0, 3000.0)
@@ -64,19 +65,14 @@ def compress(audio: Audio, comp: BandComp) -> Audio:
     return audio.replace(y.astype(np.float32))
 
 
-def _lr4(kind: str, fc: float, sr: int) -> np.ndarray:
-    sos = butter(2, fc, btype=kind, fs=sr, output="sos")
-    return np.vstack([sos, sos])          # two cascaded 2nd-order Butterworths = Linkwitz-Riley 4
-
-
 def _split(x: np.ndarray, sr: int, crossovers: tuple[float, float]) -> list[np.ndarray]:
     """Low / mid / high bands that sum back to an all-pass copy of x."""
     f1, f2 = crossovers
-    low = sosfilt(_lr4("lowpass", f1, sr), x, axis=0)
-    rest = sosfilt(_lr4("highpass", f1, sr), x, axis=0)
+    low = sosfilt(lr4_sos("lowpass", f1, sr), x, axis=0)
+    rest = sosfilt(lr4_sos("highpass", f1, sr), x, axis=0)
     # the low band also passes the f2 crossover (as lp + hp) so all three bands share its phase
-    low = sosfilt(_lr4("lowpass", f2, sr), low, axis=0) + sosfilt(_lr4("highpass", f2, sr), low, axis=0)
-    return [low, sosfilt(_lr4("lowpass", f2, sr), rest, axis=0), sosfilt(_lr4("highpass", f2, sr), rest, axis=0)]
+    low = sosfilt(lr4_sos("lowpass", f2, sr), low, axis=0) + sosfilt(lr4_sos("highpass", f2, sr), low, axis=0)
+    return [low, sosfilt(lr4_sos("lowpass", f2, sr), rest, axis=0), sosfilt(lr4_sos("highpass", f2, sr), rest, axis=0)]
 
 
 def multiband_compress(audio: Audio, crossovers_hz: tuple[float, float],

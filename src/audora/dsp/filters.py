@@ -4,11 +4,17 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.signal import sosfilt
+from scipy.signal import butter, sosfilt
 
 from audora.audio import Audio
 
 _KINDS = ("highpass", "lowshelf", "highshelf", "peaking")
+
+
+def lr4_sos(kind: str, fc: float, sr: int) -> np.ndarray:
+    """Linkwitz-Riley 4th-order low/high-pass: two cascaded 2nd-order Butterworths."""
+    sos = butter(2, fc, btype=kind, fs=sr, output="sos")
+    return np.vstack([sos, sos])
 
 
 def design_biquad(kind: str, f0: float, sr: int, gain_db: float = 0.0, q: float = 0.707) -> np.ndarray:
