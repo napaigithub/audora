@@ -13,7 +13,10 @@ from audora.analysis import Analysis, analyze
 from audora.audio import Audio, load_audio, output_path, save_mp3, save_wav
 from audora.chain import MasterSettings, master
 from audora.preview import loudness_matched_pair
+from audora.stream.render import PreparedTrack, prepare_track, refresh as refresh_prepared
+from audora.stream.tweaks import Tweaks
 from audora.styles import STYLES
+from audora.ui.history import History
 
 _FORMATS = ("wav", "mp3")
 
@@ -26,6 +29,9 @@ class TrackItem:
     warnings: list[str] = field(default_factory=list)
     mastered_path: Path | None = None         # lossless float WAV in the spill folder
     error: str | None = None
+    tweaks: Tweaks = field(default_factory=Tweaks)            # this track's knobs
+    history: History = field(default_factory=lambda: History(Tweaks()))
+    prepared: PreparedTrack | None = None     # plan, make-up and gain for live playback
 
 
 class AppController:
@@ -81,11 +87,67 @@ class AppController:
         """Masters made with old settings are stale; drop them (the originals stay loaded)."""
         self._generation += 1
         for item in self.items:
-            if item.mastered_path is not None:
-                item.mastered_path.unlink(missing_ok=True)
-            item.mastered_path, item.after, item.warnings = None, None, []
+            self._drop_master(item)
+            item.prepared = None                  # the plan depends on the style, target and reference
             if item.analysis is not None:
                 item.error = None
+
+    @staticmethod
+    def _drop_master(item: TrackItem) -> None:
+        if item.mastered_path is not None:
+            item.mastered_path.unlink(missing_ok=True)
+        item.mastered_path, item.after, item.warnings = None, None, []
+
+    # -- per-track knobs ---------------------------------------------------------------------
+    def set_tweaks(self, index: int, tweaks: Tweaks, record: bool = True) -> None:
+        """Change one track's knobs: its old master is dropped (other tracks keep theirs) and a mastering
+        run in progress is told its in-flight result is stale."""
+        item = self.items[index]
+        item.tweaks = tweaks.clamped()
+        if record:
+            item.history.push(item.tweaks)
+        self._drop_master(item)
+        self._generation += 1
+
+    def begin_gesture(self, index: int) -> None:
+        self.items[index].history.begin_gesture()
+
+    def end_gesture(self, index: int) -> None:
+        self.items[index].history.end_gesture()
+
+    def undo(self, index: int) -> Tweaks:
+        item = self.items[index]
+        self.set_tweaks(index, item.history.undo(), record=False)
+        return item.tweaks
+
+    def redo(self, index: int) -> Tweaks:
+        item = self.items[index]
+        self.set_tweaks(index, item.history.redo(), record=False)
+        return item.tweaks
+
+    def reset_tweaks(self, index: int) -> Tweaks:
+        self.set_tweaks(index, Tweaks())
+        return self.items[index].tweaks
+
+    # -- live playback preparation ---------------------------------------------------------------
+    def prepare(self, index: int, progress=None, cancel=None) -> PreparedTrack:
+        """Plan, make-up and gain for playing this track with its own knobs (cached)."""
+        item = self.items[index]
+        if item.prepared is not None and item.prepared.tweaks == item.tweaks:
+            return item.prepared
+        audio = load_audio(item.path)
+        if item.prepared is not None:
+            item.prepared = refresh_prepared(audio, item.prepared, item.tweaks)
+        else:
+            item.prepared = prepare_track(audio, self.settings, item.tweaks, self.reference, progress, cancel)
+        return item.prepared
+
+    def refresh(self, index: int, tweaks: Tweaks, seconds: float = 60.0) -> PreparedTrack:
+        """Quickly update the prepared track for knob settings that just changed."""
+        item = self.items[index]
+        base = item.prepared or self.prepare(index)
+        item.prepared = refresh_prepared(load_audio(item.path), base, tweaks, seconds)
+        return item.prepared
 
     # -- mastering -------------------------------------------------------------------------
     def cancel(self) -> None:

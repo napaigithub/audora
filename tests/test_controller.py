@@ -4,6 +4,7 @@ import pytest
 
 from audora.audio import load_audio, save_wav
 from audora.loudness import integrated_lufs
+from audora.stream.tweaks import Tweaks
 from audora.ui.controller import AppController, TrackItem
 from signals import fake_song
 
@@ -172,3 +173,94 @@ def test_add_files_reports_progress(controller, files):
     calls = []
     controller.add_files(list(files), lambda done, total: calls.append((done, total)))
     assert calls == [(1, 2), (2, 2)]
+
+
+def _two_tracks(controller, tmp_path):
+    paths = []
+    for i in range(2):
+        path = tmp_path / f"t{i}.wav"
+        save_wav(fake_song(3.0, seed=40 + i), path)
+        paths.append(path)
+    controller.add_files(paths)
+    return paths
+
+
+def test_reset_is_undoable(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    controller.set_tweaks(0, Tweaks(presence_db=3.0))
+    assert controller.reset_tweaks(0) == Tweaks() and controller.items[0].tweaks == Tweaks()
+    assert controller.undo(0) == Tweaks(presence_db=3.0) and controller.items[0].tweaks == Tweaks(presence_db=3.0)
+    assert controller.redo(0) == Tweaks()
+
+
+def test_a_drag_is_one_undo_step(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    controller.begin_gesture(0)
+    for i in range(10):
+        controller.set_tweaks(0, Tweaks(eq_high_db=i * 0.5))
+    controller.end_gesture(0)
+    assert controller.items[0].tweaks == Tweaks(eq_high_db=4.5)
+    assert controller.undo(0) == Tweaks()
+
+
+def test_tweaks_are_per_track_and_only_drop_that_tracks_master(controller, tmp_path):
+    _two_tracks(controller, tmp_path)
+    controller.master_all()
+    assert all(i.mastered_path is not None for i in controller.items)
+    controller.set_tweaks(0, Tweaks(presence_db=2.0))
+    assert controller.items[0].mastered_path is None and controller.items[0].after is None
+    assert controller.items[1].mastered_path is not None and controller.items[1].tweaks == Tweaks()
+
+
+def test_set_tweaks_clamps_out_of_range_values(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    controller.set_tweaks(0, Tweaks(eq_low_db=99.0, deess_freq_hz=1.0))
+    assert controller.items[0].tweaks == Tweaks(eq_low_db=6.0, deess_freq_hz=4000.0)
+
+
+def test_tweak_change_during_mastering_drops_the_in_flight_result(controller, tmp_path, monkeypatch):
+    import audora.ui.controller as ctl
+    _two_tracks(controller, tmp_path)
+    real_master, calls = ctl.master, []
+
+    def master_and_tweak(audio, settings, reference=None, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            controller.set_tweaks(1, Tweaks(presence_db=2.0))        # the user turns a knob mid-run
+        return real_master(audio, settings, reference)
+
+    monkeypatch.setattr(ctl, "master", master_and_tweak)
+    controller.master_all()
+    assert all(i.mastered_path is None for i in controller.items)
+    assert not list(controller.spill_dir.glob("*.wav"))
+
+
+def test_prepare_is_cached_and_cleared_by_a_style_change(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    first = controller.prepare(0)
+    assert controller.prepare(0) is first
+    controller.set_style("open")
+    assert controller.items[0].prepared is None
+    second = controller.prepare(0)
+    assert second is not first and second.plan.style.name == "open"
+
+
+def test_prepare_follows_the_tracks_own_tweaks(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    controller.prepare(0)
+    controller.set_tweaks(0, Tweaks(presence_db=2.0))
+    assert controller.prepare(0).tweaks == Tweaks(presence_db=2.0)
+
+
+def test_refresh_uses_the_new_tweaks(controller, files):
+    good, _ = files
+    controller.add_files([good])
+    base = controller.prepare(0)
+    louder = controller.refresh(0, Tweaks(loudness_lufs=-11.0))
+    assert louder.gain_db - base.gain_db == pytest.approx(3.0, abs=1e-9)
+    assert louder.tweaks == Tweaks(loudness_lufs=-11.0)
