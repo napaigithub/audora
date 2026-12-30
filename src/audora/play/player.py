@@ -55,6 +55,8 @@ class LivePlayer:
         self._bypass = Ramp(0.0, int(round(_CROSSFADE_S * audio.sr)))
         self._gain_match = False
         self._match_gain = self._match_for(prepared.tweaks)
+        self._gain_db = prepared.gain_db
+        self._target_lufs = self._target_for(prepared.tweaks)
         self._tail_master = np.zeros((_TAIL, audio.channels), dtype=np.float32)
         self._tail_original = np.zeros((_TAIL, audio.channels), dtype=np.float32)
         self._lock = threading.RLock()
@@ -126,10 +128,11 @@ class LivePlayer:
         with self._lock:
             self._mailbox.append(("match", bool(on)))
 
+    def _target_for(self, tweaks: Tweaks) -> float:
+        return tweaks.loudness_lufs if tweaks.loudness_lufs is not None else self._prepared.plan.target_lufs
+
     def _match_for(self, tweaks: Tweaks) -> float:
-        plan = self._prepared.plan
-        target = tweaks.loudness_lufs if tweaks.loudness_lufs is not None else plan.target_lufs
-        return 10.0 ** ((target - plan.before.loudness_lufs) / 20.0)
+        return 10.0 ** ((self._target_for(tweaks) - self._prepared.plan.before.loudness_lufs) / 20.0)
 
     # -- meters ---------------------------------------------------------------------------------
     def meters(self) -> MeterReading:
@@ -191,9 +194,14 @@ class LivePlayer:
             if item[0] == "tweaks":
                 _, tweaks, prepared = item
                 self._chain.set_tweaks(tweaks)
+                target = self._target_for(tweaks)
                 if prepared is not None:
-                    self._chain.set_gain_db(prepared.gain_db)
+                    self._gain_db = prepared.gain_db
                     self._chain.set_makeups_db(prepared.makeups_db)
+                else:           # nothing recalculated yet: move the gain with the Loudness knob right away
+                    self._gain_db += target - self._target_lufs
+                self._target_lufs = target
+                self._chain.set_gain_db(self._gain_db)
                 self._match_gain = self._match_for(tweaks)
             elif item[0] == "bypass":
                 self._bypass.set(1.0 if item[1] else 0.0)

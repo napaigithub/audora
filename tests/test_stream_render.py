@@ -260,3 +260,10 @@ def test_render_to_target_notices_changed_settings(song):
     prepared = prepare_track(song, MasterSettings())
     r = render_to_target(song, MasterSettings(target_lufs=-10.0), prepared=prepared)
     assert abs(r.after.loudness_lufs + 10.0) <= 0.3
+
+
+def test_a_refresh_can_be_cancelled(song):
+    """A knob moved again: the recalculation for the old position must stop, not run to the end."""
+    prepared = prepare_track(song, MasterSettings())
+    with pytest.raises(RenderCancelled):
+        refresh(song, prepared, Tweaks(presence_db=3.0), cancel=lambda: True)

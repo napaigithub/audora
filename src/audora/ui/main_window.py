@@ -106,6 +106,8 @@ class MainWindow(QMainWindow):
         self._prepare_error: str | None = None
         self._no_audio = False
         self._refresh_gen = 0
+        self._refresh_lock = threading.Lock()      # one recalculation at a time
+        self._refreshed_for = (-1, 0.0)            # (generation, seconds) of the best result so far
         self._tick_timer = QTimer(self)
         self._tick_timer.timeout.connect(self._tick)
         self._quick_timer, self._settle_timer = QTimer(self), QTimer(self)
@@ -595,12 +597,21 @@ class MainWindow(QMainWindow):
             return
         generation, tweaks = self._refresh_gen, self.controller.items[index].tweaks
 
+        def outdated() -> bool:
+            return generation != self._refresh_gen             # a newer knob move, or playback stopped
+
         def work() -> None:
-            try:
-                prepared = self.controller.refresh(index, tweaks, seconds)
-            except Exception:
-                return
-            self.refreshed.emit(generation, index, prepared)
+            # one at a time, and an outdated one stops early: piled-up recalculations starve the sound card
+            with self._refresh_lock:
+                done_generation, done_seconds = self._refreshed_for
+                if outdated() or (done_generation == generation and done_seconds >= seconds):
+                    return
+                try:
+                    prepared = self.controller.refresh(index, tweaks, seconds, cancel=outdated)
+                except Exception:
+                    return
+                self._refreshed_for = (generation, seconds)
+                self.refreshed.emit(generation, index, prepared)
 
         threading.Thread(target=work, name="audora-refresh", daemon=True).start()
 

@@ -143,27 +143,31 @@ def prepare_track(audio: Audio, settings: MasterSettings, tweaks: Tweaks = Tweak
     return PreparedTrack(plan, tweaks, makeups, gain, excerpt, integrated_lufs(out))
 
 
-def refresh(audio: Audio, prepared: PreparedTrack, tweaks: Tweaks, seconds: float = EXCERPT_SECONDS) -> PreparedTrack:
+def refresh(audio: Audio, prepared: PreparedTrack, tweaks: Tweaks, seconds: float = EXCERPT_SECONDS,
+            cancel: Callable[[], bool] | None = None) -> PreparedTrack:
     """Update a prepared track for new knob settings, quickly: new make-up where the compressor's input
     changed, and the gain corrected by the loudness change measured on the first `seconds` of the excerpt.
     The gain starts from "the target difference in dB" and is then corrected by what the chain really does
-    (the limiter makes 1 dB of gain worth less than 1 LU at loud targets)."""
+    (the limiter makes 1 dB of gain worth less than 1 LU at loud targets). `cancel` returning True stops the
+    work with RenderCancelled."""
     tweaks = tweaks.clamped()
     plan, old = prepared.plan, prepared.tweaks
     target_delta = _target(plan, tweaks) - _target(plan, old)
     if old == tweaks:
         return prepared
+    if cancel is not None and cancel():
+        raise RenderCancelled()
     makeups = (prepared.makeups_db if _makeup_key(old) == _makeup_key(tweaks)
                else _makeups(audio, plan, tweaks, prepared.excerpt))
     a = prepared.excerpt[0]
     b = min(prepared.excerpt[1], a + int(round(seconds * plan.sr)))
     window = audio.replace(audio.samples[a:b])
     guess = prepared.gain_db + target_delta
-    before, *_ = _pass(plan, old, prepared.gain_db, prepared.makeups_db, window)
+    before, *_ = _pass(plan, old, prepared.gain_db, prepared.makeups_db, window, cancel=cancel)
     want = integrated_lufs(before) + target_delta                  # the same loudness as before, moved by the target change
     gain = guess
     for _ in range(MAX_PASSES):                                    # where the limiter works hard, 1 dB of gain is worth
-        after, *_ = _pass(plan, tweaks, gain, makeups, window)      # less than 1 LU, so measure and correct (secant)
+        after, *_ = _pass(plan, tweaks, gain, makeups, window, cancel=cancel)      # less than 1 LU, so measure and correct (secant)
         error = want - integrated_lufs(after)
         if abs(error) <= ACCEPT_LU:
             break

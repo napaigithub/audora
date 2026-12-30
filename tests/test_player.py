@@ -276,3 +276,21 @@ def test_a_seek_that_arrives_while_another_is_being_applied_wins(rig):
     ref = expected.samples[start:start + len(got)]
     settled = slice(int(0.5 * audio.sr), None)
     assert _rms(got[settled] - ref[settled]) < 0.1 * _rms(ref[settled])
+
+
+def test_a_loudness_move_is_heard_at_once_without_waiting_for_the_recalculation(rig):
+    """Found with the owner's 4-minute song: the Loudness knob did nothing until a background recalculation
+    finished, many seconds later."""
+    player, out, audio, prepared = rig
+    other = FakeOutput(audio.sr, audio.channels)
+    unchanged = LivePlayer(audio, prepared, other)
+    try:
+        for p in (player, unchanged):
+            p.play()
+        read(player, out, 0.5), read(unchanged, other, 0.5)
+        player.set_tweaks(Tweaks(loudness_lufs=-20.0))                  # no `prepared`: nothing recalculated yet
+        got, ref = read(player, out, 2.0), read(unchanged, other, 2.0)
+        half = int(0.5 * audio.sr)
+        assert 20 * np.log10(_rms(got[half:]) / _rms(ref[half:])) == pytest.approx(-6.0, abs=1.0)
+    finally:
+        unchanged.close()

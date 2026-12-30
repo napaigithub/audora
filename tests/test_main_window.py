@@ -261,7 +261,7 @@ def test_refresh_is_debounced_and_the_latest_wins(qapp, live):
     _settle(qapp, live)
     calls, applied = [], []
     real_refresh = live.controller.refresh
-    live.controller.refresh = lambda index, tweaks, seconds=60.0: (calls.append((tweaks, seconds)), real_refresh(index, tweaks, seconds))[1]
+    live.controller.refresh = lambda index, tweaks, seconds=60.0, **kw: (calls.append((tweaks, seconds)), real_refresh(index, tweaks, seconds, **kw))[1]
     original = live.player.set_tweaks
     live.player.set_tweaks = lambda t, prepared=None: (applied.append((t, prepared)), original(t, prepared))[1]
     start = time.time()
@@ -353,3 +353,36 @@ def test_closing_while_a_job_runs_stops_the_sound_before_waiting_for_it(qapp, li
     live.close()
     live.worker_thread = real
     assert seen and all(seen)
+
+
+def test_only_one_recalculation_runs_at_a_time_and_outdated_ones_are_cancelled(qapp, live):
+    """Found with the owner's 4-minute song: every knob move started two recalculations of up to 10 s, none
+    was ever stopped, they piled up to 40 s each and playback dropped out."""
+    import threading
+    live.play_current()
+    _settle(qapp, live)
+    lock, running, peak, finished = threading.Lock(), [0], [0], []
+
+    def slow_refresh(index, tweaks, seconds=60.0, cancel=None):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        try:
+            end = time.time() + 1.5
+            while time.time() < end:
+                if cancel is not None and cancel():
+                    raise RuntimeError("cancelled")
+                time.sleep(0.01)
+            finished.append((tweaks.presence_db, seconds))
+            return live.controller.items[index].prepared
+        finally:
+            with lock:
+                running[0] -= 1
+
+    live.controller.refresh = slow_refresh
+    for v in (1.0, 2.0, 3.0, 4.0):
+        live.panel.knob("presence_db").emit_value(v)
+        _pump(qapp, 0.9)
+    assert _pump(qapp, 8.0, lambda: (4.0, 60.0) in finished)
+    assert peak[0] == 1
+    assert {v for v, _ in finished} == {4.0}                  # outdated positions were stopped, not finished

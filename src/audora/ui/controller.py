@@ -145,17 +145,17 @@ class AppController:
             return item.prepared
         audio = load_audio(item.path)
         if item.prepared is not None:
-            item.prepared = refresh_prepared(audio, item.prepared, item.tweaks)
+            item.prepared = refresh_prepared(audio, item.prepared, item.tweaks, cancel=cancel)
         else:
             item.prepared = prepare_track(audio, self.settings, item.tweaks, self.reference, progress, cancel)
         return item.prepared
 
-    def refresh(self, index: int, tweaks: Tweaks, seconds: float = 60.0) -> PreparedTrack:
+    def refresh(self, index: int, tweaks: Tweaks, seconds: float = 60.0, cancel=None) -> PreparedTrack:
         """Quickly update the prepared track for knob settings that just changed."""
         item = self.items[index]
         generation = self._settings_generation
-        base = item.prepared or self.prepare(index)
-        new = refresh_prepared(load_audio(item.path), base, tweaks, seconds)
+        base = item.prepared or self.prepare(index, cancel=cancel)
+        new = refresh_prepared(load_audio(item.path), base, tweaks, seconds, cancel=cancel)
         if generation != self._settings_generation:
             raise StaleSettings()        # a style, target or reference change meanwhile: never store this plan
         if seconds >= EXCERPT_SECONDS:
