@@ -105,33 +105,54 @@ def test_adding_files_master_and_export(qapp, window, tmp_path):
     assert [p.name for p in written] == ["song_audora_Balanced_-14LUFS.wav"]
 
 
-def test_reference_can_be_set_and_cleared(window, tmp_path):
-    ref = tmp_path / "my ref.wav"
-    save_wav(fake_song(4.0, seed=3), ref)
-    assert window.reference_button.isEnabled() and not window.clear_reference_button.isEnabled()
-    window.set_reference(ref)
-    assert window.controller.reference_name == "my ref.wav"
-    assert "my ref.wav" in window.reference_label.text()
-    assert window.clear_reference_button.isEnabled()
-    window.clear_reference_button.click()
-    assert window.controller.reference is None
-    assert not window.clear_reference_button.isEnabled()
-    assert window.reference_label.text() == "No reference"
+def test_there_are_no_reference_controls(window):
+    assert not hasattr(window, "reference_button") and not hasattr(window, "reference_label")
 
 
-def test_bad_reference_shows_a_message_and_keeps_state(window, tmp_path):
-    bad = tmp_path / "bad.wav"
-    bad.write_text("x")
-    window.set_reference(bad)
-    assert window.controller.reference is None
-    assert "bad.wav" in window.warnings_label.text()
+def test_exactly_one_style_is_selected(window):
+    for chosen in ("Warm", "Open", "Balanced", "Warm"):
+        window.style_buttons[chosen].click()
+        assert [n for n, b in window.style_buttons.items() if b.isChecked()] == [chosen]
+        window.style_buttons[chosen].click()                    # clicking it again must not untick it
+        assert window.style_buttons[chosen].isChecked()
+
+
+def test_save_preset_then_apply_it_restores_style_loudness_and_knobs(qapp, window, tmp_path):
+    window.presets_dir = tmp_path / "presets"
+    window.add_paths([_track(tmp_path)])
+    _settle(qapp, window)
+    window.style_buttons["Warm"].click()
+    window.target_combo.setCurrentIndex(1)                      # Louder
+    window.controller.set_tweaks(0, Tweaks(presence_db=2.0, eq_low_db=-1.0))
+    window.save_preset_as("Night")
+    window.style_buttons["Open"].click()
+    window.target_combo.setCurrentIndex(0)
+    window.controller.set_tweaks(0, Tweaks())
+    window.preset_combo.setCurrentIndex(window.preset_combo.findText("Night"))
+    window.preset_combo.activated.emit(window.preset_combo.currentIndex())
+    assert window.style_buttons["Warm"].isChecked() and window.controller.settings.style == "warm"
+    assert window.controller.settings.target_lufs == -11.0 and window.target_combo.currentIndex() == 1
+    assert window.controller.items[0].tweaks == Tweaks(presence_db=2.0, eq_low_db=-1.0)
+    assert window.panel.knob("presence_db").value() == 2.0
+
+
+def test_a_custom_loudness_preset_fills_the_custom_box(qapp, window, tmp_path):
+    window.presets_dir = tmp_path / "presets"
+    window.target_combo.setCurrentIndex(window.target_combo.count() - 1)
+    window.custom_target.setValue(-12.5)
+    window.save_preset_as("Custom one")
+    window.target_combo.setCurrentIndex(0)
+    window.preset_combo.setCurrentIndex(window.preset_combo.findText("Custom one"))
+    window.preset_combo.activated.emit(window.preset_combo.currentIndex())
+    assert window.controller.settings.target_lufs == -12.5
+    assert window.custom_target.value() == -12.5 and window.custom_target.isEnabled()
 
 
 def test_controls_are_locked_while_a_job_runs(qapp, window, tmp_path):
     good = tmp_path / "song.wav"
     save_wav(fake_song(3.0), good)
     window.add_paths([good])
-    locked = [window.style_buttons["Warm"], window.target_combo, window.reference_button,
+    locked = [window.style_buttons["Warm"], window.target_combo, window.preset_combo, window.save_preset_button,
               window.master_button, window.export_wav_button, window.export_mp3_button, window.play_button]
     assert not any(w.isEnabled() for w in locked)            # adding (analysis) is itself a running job
     _settle(qapp, window)

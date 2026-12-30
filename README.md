@@ -19,7 +19,7 @@ Windows may show a "protected your PC" warning because the app is not code-signe
 ## Using it
 
 1. **Drop your tracks** into the window (WAV, MP3 or FLAC), or use **Add files…**. A folder works too.
-2. Pick a **style** and a **loudness**.
+2. Pick a **style** (the highlighted button) and a **loudness**, or pick a saved **preset**.
 3. Press **Master** (this prepares the track), then **▶ Play**.
 4. **Move any knob while the song plays**: you hear the change at once. **Bypass** switches to your
    original, and **Gain Match** keeps the two at the same loudness so the louder one cannot fool you.
@@ -46,7 +46,7 @@ The spectrum display shows what you are hearing.
 **No sound card or speakers?** AUDORA then says "Live playback unavailable…" under the transport. You can
 still master and export; only the live listening is off.
 
-Changing the style, the loudness or the reference re-prepares the track, so you always export what
+Changing the style or the loudness re-prepares the track, so you always export what
 the screen describes.
 
 ### Styles
@@ -68,11 +68,11 @@ the screen describes.
 
 The peak ceiling is -1 dBTP, and AUDORA never exceeds it.
 
-### Reference track
+### Presets
 
-**Reference…** lets you pick a song you love. AUDORA matches its tonal balance and its loudness
-(the loudness choice is then ignored). EQ moves are still limited to ±3 dB, so a very different
-reference will not wreck your track.
+**Save preset…** remembers the style, the loudness and the selected track's knobs under a name. Pick it
+from the **Presets** list to apply it to the selected track (the style and loudness apply to every
+track). Saving with the same name replaces it. Presets are small files in `%APPDATA%\AUDORA\presets`.
 
 ### What AUDORA looks out for in Suno tracks
 
@@ -92,7 +92,7 @@ Command line (no window):
 
 ```bash
 audora master "my song.wav" --style warm --target louder --format wav
-audora master a.wav b.wav --out masters --reference "song i love.wav"
+audora master a.wav b.wav --out masters --reference "song i love.wav"   # match a song (command line only)
 ```
 
 Headless self-check (also run by the Windows build against the packaged app):

@@ -7,13 +7,15 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QInputDialog,
                                QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar,
-                               QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
+                               QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from audora.audio import load_audio, mp3_supported
 from audora.play.output import AudioOutput, open_output
 from audora.play.player import LivePlayer
+from audora.presets import default_folder, list_presets, load_preset, save_preset
+from audora.stream.tweaks import Tweaks
 from audora.styles import TARGETS
 from audora.ui.controller import AppController, TrackItem
 from audora.ui.panel import ControlPanel
@@ -34,6 +36,8 @@ QListWidget { background: #25282f; border: 1px solid #343842; border-radius: 6px
 QPushButton { background: #3a63d8; color: white; border: 0; border-radius: 6px; padding: 7px 14px; }
 QPushButton:disabled { background: #343842; color: #7b8090; }
 QPushButton:checked { background: #2a9d6f; }
+QPushButton#styleButton { background: #343842; color: #c3c6cf; }
+QPushButton#styleButton:checked { background: #2a9d6f; color: white; font-weight: bold; }
 QProgressBar { border: 1px solid #343842; border-radius: 4px; text-align: center; }
 """
 
@@ -113,6 +117,7 @@ class MainWindow(QMainWindow):
         self.resize(1000, 900)
         self.setStyleSheet(STYLESHEET)
         self._build()
+        self.presets_dir = default_folder()
 
     # -- layout ----------------------------------------------------------------------------
     def _build(self) -> None:
@@ -132,16 +137,26 @@ class MainWindow(QMainWindow):
 
         style_row = QHBoxLayout()
         style_row.addWidget(QLabel("Style:"))
-        self.style_buttons: dict[str, QRadioButton] = {}
-        group = QButtonGroup(self)
+        self.style_buttons: dict[str, QPushButton] = {}
+        group = QButtonGroup(self)                      # exclusive: exactly one style stays highlighted
         for label in STYLE_LABELS:
-            button = QRadioButton(label)
+            button = QPushButton(label)
+            button.setObjectName("styleButton")
+            button.setCheckable(True)
             button.setChecked(label == "Balanced")
             button.clicked.connect(lambda _checked=False, name=label.lower(): self._set_style(name))
             group.addButton(button)
             style_row.addWidget(button)
             self.style_buttons[label] = button
         style_row.addStretch()
+        self.preset_combo = QComboBox()
+        self.preset_combo.setMinimumWidth(160)
+        self.preset_combo.setToolTip("Apply a saved preset to the selected track")
+        self.preset_combo.activated.connect(self._apply_preset)
+        self.save_preset_button = QPushButton("Save preset…")
+        self.save_preset_button.clicked.connect(self._ask_preset_name)
+        style_row.addWidget(self.preset_combo)
+        style_row.addWidget(self.save_preset_button)
         layout.addLayout(style_row)
 
         target_row = QHBoxLayout()
@@ -158,19 +173,9 @@ class MainWindow(QMainWindow):
         self.custom_target.setEnabled(False)
         self.target_combo.currentIndexChanged.connect(self._target_changed)
         self.custom_target.valueChanged.connect(lambda _v: self._target_changed())
-        self.reference_button = QPushButton("Reference…")
-        self.reference_button.setToolTip("Match tone and loudness to a track you like")
-        self.reference_button.clicked.connect(self._browse_reference)
-        self.reference_label = QLabel("No reference")
-        self.clear_reference_button = QPushButton("Clear")
-        self.clear_reference_button.setEnabled(False)
-        self.clear_reference_button.clicked.connect(lambda: self.set_reference(None))
         target_row.addWidget(self.target_combo)
         target_row.addWidget(self.custom_target)
         target_row.addStretch()
-        target_row.addWidget(self.reference_button)
-        target_row.addWidget(self.reference_label)
-        target_row.addWidget(self.clear_reference_button)
         layout.addLayout(target_row)
 
         action_row = QHBoxLayout()
@@ -232,7 +237,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.statusBar().showMessage("Drop one or more Suno tracks to begin")
         self._lockable = [self.add_button, *self.style_buttons.values(), self.target_combo, self.custom_target,
-                          self.reference_button, self.clear_reference_button, self.master_button,
+                          self.preset_combo, self.save_preset_button, self.master_button,
                           self.play_button, self.position_slider, self.export_wav_button, self.export_mp3_button]
 
     # -- background jobs: the window stays responsive and nothing can be changed mid-run ----------
@@ -244,7 +249,6 @@ class MainWindow(QMainWindow):
         if not locked:
             self._update_transport()
             self.custom_target.setEnabled(self.target_combo.currentIndex() >= len(TARGET_CHOICES))
-            self.clear_reference_button.setEnabled(self.controller.reference_name is not None)
             self.export_mp3_button.setEnabled(bool(mp3_supported() or shutil.which("ffmpeg")))
 
     def _start_job(self, fn, on_done) -> bool:
@@ -296,23 +300,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Analyzing…")
         self._start_job(lambda progress: self.controller.add_files(found, progress), finished)
 
-    def _browse_reference(self) -> None:
-        name, _ = QFileDialog.getOpenFileName(self, "Choose a reference track", "", "Audio (*.wav *.mp3 *.flac)")
-        if name:
-            self.set_reference(Path(name))
-
-    def set_reference(self, path: Path | None) -> None:
-        self.stop_playback()
-        try:
-            self.controller.set_reference(path)
-        except ValueError as exc:
-            self.warnings_label.setText(f"Reference failed: {exc}")
-            return
-        name = self.controller.reference_name
-        self.reference_label.setText(f"Reference: {name} (loudness follows it)" if name else "No reference")
-        self.clear_reference_button.setEnabled(name is not None)
-        self._refresh_list()
-
     def _set_style(self, name: str) -> None:
         self.stop_playback()
         self.controller.set_style(name)
@@ -326,6 +313,76 @@ class MainWindow(QMainWindow):
         self.controller.set_target(self.custom_target.value() if custom else TARGET_CHOICES[index][1])
         self.panel.set_default_loudness(self.controller.settings.target_lufs)
         self._refresh_list()
+
+    # -- presets -----------------------------------------------------------------------------
+    @property
+    def presets_dir(self) -> Path:
+        return self._presets_dir
+
+    @presets_dir.setter
+    def presets_dir(self, folder: Path) -> None:
+        self._presets_dir = Path(folder)
+        self._reload_presets()
+
+    def _reload_presets(self, select: str | None = None) -> None:
+        self.preset_combo.clear()
+        self.preset_combo.addItem("Presets…", None)
+        for name, path in list_presets(self._presets_dir):
+            self.preset_combo.addItem(name, path)
+        if select is not None:
+            self.preset_combo.setCurrentIndex(max(self.preset_combo.findText(select), 0))
+
+    def _ask_preset_name(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save preset", "Name for this preset:")
+        if ok:
+            self.save_preset_as(name)
+
+    def save_preset_as(self, name: str) -> None:
+        """Save the style, loudness and the selected track's knobs under `name`."""
+        index = self._current_index()
+        tweaks = self.controller.items[index].tweaks if index is not None else Tweaks()
+        try:
+            save_preset(name, self.controller.settings.style, self.controller.settings.target_lufs,
+                        tweaks, self._presets_dir)
+        except (ValueError, OSError) as exc:
+            self.warnings_label.setText(f"Preset not saved: {exc}")
+            return
+        self._reload_presets(select=name.strip())
+        self.statusBar().showMessage(f"Saved preset \"{name.strip()}\".")
+
+    def _apply_preset(self, combo_index: int) -> None:
+        path = self.preset_combo.itemData(combo_index)
+        if path is None:
+            return
+        try:
+            preset = load_preset(path)
+        except ValueError as exc:
+            self.warnings_label.setText(str(exc))
+            return
+        self.stop_playback()
+        self.style_buttons[preset.style.capitalize()].setChecked(True)
+        self.controller.set_style(preset.style)
+        self._show_target(preset.target_lufs)
+        index = self._current_index()
+        if index is not None:
+            self.controller.set_tweaks(index, preset.tweaks)
+            self.panel.set_tweaks(self.controller.items[index].tweaks)
+            self._after_tweak_change(index)
+        else:
+            self.panel.set_tweaks(preset.tweaks)
+        self._refresh_list()
+        self.statusBar().showMessage(f"Applied preset \"{preset.name}\". Press Master or Play.")
+
+    def _show_target(self, lufs: float) -> None:
+        """Point the loudness controls at `lufs` (a named choice, or Custom) and apply it."""
+        named = next((i for i, (_, value) in enumerate(TARGET_CHOICES) if value == lufs), None)
+        for widget in (self.target_combo, self.custom_target):
+            widget.blockSignals(True)
+        self.custom_target.setValue(lufs)
+        self.target_combo.setCurrentIndex(len(TARGET_CHOICES) if named is None else named)
+        for widget in (self.target_combo, self.custom_target):
+            widget.blockSignals(False)
+        self._target_changed()
 
     # -- list and readout ------------------------------------------------------------------
     @staticmethod
