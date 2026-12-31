@@ -20,10 +20,13 @@ Windows may show a "protected your PC" warning because the app is not code-signe
 
 1. **Drop your tracks** into the window (WAV, MP3 or FLAC), or use **Add files…**. A folder works too.
 2. Pick a **style** (the highlighted button) and a **loudness**, or pick a saved **preset**.
-3. Press **Master** (this prepares the track), then **▶ Play**.
-4. **Move any knob while the song plays**: you hear the change at once. **Bypass** switches to your
+3. Press **▶ Play**.
+4. **Move any knob while the song plays**: you hear the change at once. To turn a knob, drag straight up
+   or down, or point at it and **scroll the mouse wheel** (hold **Shift** for fine steps; double-click
+   resets it). **Bypass** switches to your
    original, and **Gain Match** keeps the two at the same loudness so the louder one cannot fool you.
-5. **Export WAV** (24-bit) or **Export MP3**, and choose the folder. The export uses exactly the
+5. When it sounds right, press **Master** (bottom left).
+6. **Export WAV** (24-bit) or **Export MP3**, and choose the folder. The export uses exactly the
    knob settings you hear.
 
 ### The control panel
@@ -70,8 +73,12 @@ The peak ceiling is -1 dBTP, and AUDORA never exceeds it.
 
 ### Presets
 
-**Save preset…** remembers the style, the loudness and the selected track's knobs under a name. Pick it
-from the **Presets** list to apply it to the selected track (the style and loudness apply to every
+The **Presets** list starts with ready-made settings for Pop, Rock, Hip-hop / Trap, EDM, R&B, Country,
+Acoustic and Lo-fi. They are starting points: adjust them by ear. Some of them raise the loudness, and
+the -9 LUFS ones (Hip-hop / Trap, EDM) need heavy limiting on quieter songs.
+
+**Save preset…** remembers the style, the loudness and the selected track's knobs under a name, listed
+below the genres. Pick a preset from the **Presets** list to apply it to the selected track (the style and loudness apply to every
 track). Saving with the same name replaces it. Presets are small files in `%APPDATA%\AUDORA\presets`.
 
 ### What AUDORA looks out for in Suno tracks

@@ -386,3 +386,61 @@ def test_only_one_recalculation_runs_at_a_time_and_outdated_ones_are_cancelled(q
     assert _pump(qapp, 8.0, lambda: (4.0, 60.0) in finished)
     assert peak[0] == 1
     assert {v for v, _ in finished} == {4.0}                  # outdated positions were stopped, not finished
+
+
+def test_four_songs_are_visible_without_making_the_window_taller(qapp, window):
+    """The owner added 3 songs and saw only 2: the list was squeezed to under two rows."""
+    from PySide6.QtCore import QSize
+    for i in range(4):
+        window.track_list.addItem(f"song {i}.wav   -14.4 LUFS   0.0 dBTP")
+        window.track_list.item(i).setSizeHint(QSize(0, 31))     # a row as tall as on Windows 11
+    window.resize(1000, window.minimumSizeHint().height())      # the smallest the window can be
+    window.show()
+    qapp.processEvents()
+    last = window.track_list.visualItemRect(window.track_list.item(3))
+    assert last.bottom() < window.track_list.viewport().height()
+    assert window.minimumSizeHint().height() <= 915             # it was 913 before this change
+
+
+def test_master_is_the_big_button_at_the_bottom_left(qapp, window):
+    from PySide6.QtCore import QPoint
+    window.resize(1000, window.minimumSizeHint().height())
+    window.show()
+    qapp.processEvents()
+    corner = lambda w: w.mapTo(window, QPoint(0, 0))
+    master, export, bar = window.master_button, window.export_wav_button, window.progress_bar
+    assert corner(master).y() > corner(window.panel).y() + window.panel.height() - 1      # below the knobs
+    assert corner(master).x() < 30                                                        # at the left edge
+    assert master.height() >= export.height() + 8 and master.width() >= export.width()    # a bit bigger
+    assert abs(corner(bar).y() + bar.height() / 2 - (corner(master).y() + master.height() / 2)) <= 2
+
+
+def _pick_preset(window, row):
+    window.preset_combo.setCurrentIndex(row)
+    window.preset_combo.activated.emit(row)
+
+
+def test_picking_a_genre_preset_sets_style_loudness_and_knobs(qapp, window, tmp_path):
+    from audora.presets import GENRE_PRESETS
+    window.presets_dir = tmp_path / "presets"                   # no saved presets yet
+    window.add_paths([_track(tmp_path)])
+    _settle(qapp, window)
+    rock = next(p for p in GENRE_PRESETS if p.name == "Rock")
+    _pick_preset(window, window.preset_combo.findText("Rock"))
+    assert window.style_buttons[rock.style.capitalize()].isChecked()
+    assert window.controller.settings.target_lufs == rock.target_lufs
+    assert window.controller.items[0].tweaks == rock.tweaks
+    assert window.panel.knob("eq_low_db").value() == rock.tweaks.eq_low_db
+
+
+def test_your_own_preset_may_share_a_genre_name(qapp, window, tmp_path):
+    window.presets_dir = tmp_path / "presets"
+    window.add_paths([_track(tmp_path)])
+    _settle(qapp, window)
+    window.controller.set_tweaks(0, Tweaks(presence_db=3.5))
+    window.save_preset_as("Pop")
+    mine = window.preset_combo.currentIndex()
+    assert mine > window.preset_combo.findText("Lo-fi")         # yours is listed after the genres, and selected
+    window.controller.set_tweaks(0, Tweaks())
+    _pick_preset(window, mine)
+    assert window.controller.items[0].tweaks == Tweaks(presence_db=3.5)

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDia
 from audora.audio import load_audio, mp3_supported
 from audora.play.output import AudioOutput, open_output
 from audora.play.player import LivePlayer
-from audora.presets import default_folder, list_presets, load_preset, save_preset
+from audora.presets import GENRE_PRESETS, Preset, default_folder, list_presets, load_preset, save_preset
 from audora.stream.tweaks import Tweaks
 from audora.styles import TARGETS
 from audora.ui.controller import AppController, TrackItem
@@ -22,6 +22,7 @@ from audora.ui.panel import ControlPanel
 
 QUICK_REFRESH_MS = 150          # after the last knob move: estimate the loudness change from 10 s
 SETTLE_REFRESH_MS = 700         # and then from the full 60 s, which is more accurate
+LIST_MIN_HEIGHT = 130           # four songs without scrolling
 TICK_MS = 50                    # meters, spectrum and position update at 20 Hz
 
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac"}
@@ -31,13 +32,14 @@ TARGET_CHOICES = (("Streaming (-14 LUFS)", TARGETS["streaming"]),
                   ("Loud (-9 LUFS)", TARGETS["loud"]))
 STYLESHEET = """
 QMainWindow, QWidget { background: #1d1f24; color: #e8e9ec; font-size: 13px; }
-QLabel#dropZone { border: 2px dashed #5b6070; border-radius: 10px; padding: 22px; color: #b8bcc8; }
+QLabel#dropZone { border: 2px dashed #5b6070; border-radius: 10px; padding: 8px; color: #b8bcc8; }
 QListWidget { background: #25282f; border: 1px solid #343842; border-radius: 6px; }
 QPushButton { background: #3a63d8; color: white; border: 0; border-radius: 6px; padding: 7px 14px; }
 QPushButton:disabled { background: #343842; color: #7b8090; }
 QPushButton:checked { background: #2a9d6f; }
 QPushButton#styleButton { background: #343842; color: #c3c6cf; }
 QPushButton#styleButton:checked { background: #2a9d6f; color: white; font-weight: bold; }
+QPushButton#masterButton { font-size: 16px; font-weight: bold; padding: 11px 36px; }
 QProgressBar { border: 1px solid #343842; border-radius: 4px; text-align: center; }
 """
 
@@ -130,10 +132,13 @@ class MainWindow(QMainWindow):
         self.drop_zone.files_dropped.connect(self.add_paths)
         self.add_button = QPushButton("Add files…")
         self.add_button.clicked.connect(self._browse)
-        layout.addWidget(self.drop_zone)
-        layout.addWidget(self.add_button, alignment=Qt.AlignLeft)
+        add_row = QHBoxLayout()                          # side by side: leaves height for the song list
+        add_row.addWidget(self.drop_zone, stretch=1)
+        add_row.addWidget(self.add_button)
+        layout.addLayout(add_row)
 
         self.track_list = QListWidget()
+        self.track_list.setMinimumHeight(LIST_MIN_HEIGHT)
         self.track_list.currentRowChanged.connect(self._on_row_changed)
         layout.addWidget(self.track_list, stretch=1)
 
@@ -153,7 +158,7 @@ class MainWindow(QMainWindow):
         style_row.addStretch()
         self.preset_combo = QComboBox()
         self.preset_combo.setMinimumWidth(160)
-        self.preset_combo.setToolTip("Apply a saved preset to the selected track")
+        self.preset_combo.setToolTip("Apply a genre or saved preset to the selected track")
         self.preset_combo.activated.connect(self._apply_preset)
         self.save_preset_button = QPushButton("Save preset…")
         self.save_preset_button.clicked.connect(self._ask_preset_name)
@@ -180,14 +185,6 @@ class MainWindow(QMainWindow):
         target_row.addStretch()
         layout.addLayout(target_row)
 
-        action_row = QHBoxLayout()
-        self.master_button = QPushButton("Master")
-        self.master_button.clicked.connect(self.start_mastering)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setValue(0)
-        action_row.addWidget(self.master_button)
-        action_row.addWidget(self.progress_bar, stretch=1)
-        layout.addLayout(action_row)
 
         transport = QHBoxLayout()
         self.play_button = QPushButton("▶ Play")
@@ -223,7 +220,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.readout)
         layout.addWidget(self.warnings_label)
 
+        self.master_button = QPushButton("Master")        # bottom left: the last step before exporting
+        self.master_button.setObjectName("masterButton")
+        self.master_button.clicked.connect(self.start_mastering)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setValue(0)
         export_row = QHBoxLayout()
+        export_row.addWidget(self.master_button)
+        export_row.addWidget(self.progress_bar, stretch=1)
         self.export_wav_button = QPushButton("Export WAV")
         self.export_wav_button.clicked.connect(lambda: self.export("wav"))
         self.export_mp3_button = QPushButton("Export MP3")
@@ -231,7 +235,6 @@ class MainWindow(QMainWindow):
         if not (mp3_supported() or shutil.which("ffmpeg")):
             self.export_mp3_button.setEnabled(False)
             self.export_mp3_button.setToolTip("No MP3 encoder found")
-        export_row.addStretch()
         export_row.addWidget(self.export_wav_button)
         export_row.addWidget(self.export_mp3_button)
         layout.addLayout(export_row)
@@ -329,10 +332,17 @@ class MainWindow(QMainWindow):
     def _reload_presets(self, select: str | None = None) -> None:
         self.preset_combo.clear()
         self.preset_combo.addItem("Presets…", None)
-        for name, path in list_presets(self._presets_dir):
+        for preset in GENRE_PRESETS:
+            self.preset_combo.addItem(preset.name, preset)
+        saved = list_presets(self._presets_dir)
+        if saved:
+            self.preset_combo.insertSeparator(self.preset_combo.count())    # yours, below the genres
+        chosen = 0
+        for name, path in saved:
             self.preset_combo.addItem(name, path)
-        if select is not None:
-            self.preset_combo.setCurrentIndex(max(self.preset_combo.findText(select), 0))
+            if name == select:
+                chosen = self.preset_combo.count() - 1
+        self.preset_combo.setCurrentIndex(chosen)
 
     def _ask_preset_name(self) -> None:
         name, ok = QInputDialog.getText(self, "Save preset", "Name for this preset:")
@@ -353,11 +363,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Saved preset \"{name.strip()}\".")
 
     def _apply_preset(self, combo_index: int) -> None:
-        path = self.preset_combo.itemData(combo_index)
-        if path is None:
+        chosen = self.preset_combo.itemData(combo_index)
+        if chosen is None:
             return
         try:
-            preset = load_preset(path)
+            preset = chosen if isinstance(chosen, Preset) else load_preset(chosen)
         except ValueError as exc:
             self.warnings_label.setText(str(exc))
             return

@@ -7,7 +7,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -160,3 +161,78 @@ def test_other_knobs_keep_a_custom_loudness_that_sits_at_the_edge(panel, target)
     seen = _collect(panel.tweaksChanged)
     panel.knob("presence_db").emit_value(2.0)
     assert seen[-1].presence_db == 2.0 and seen[-1].loudness_lufs is None
+
+
+def _wheel(widget, notches=1.0, modifier=Qt.NoModifier):
+    event = QWheelEvent(QPointF(20, 20), QPointF(20, 20), QPoint(), QPoint(0, int(120 * notches)),
+                        Qt.NoButton, modifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(widget, event)
+
+
+def _drag(widget, dy, modifier=Qt.NoModifier, release=True):
+    def send(kind, y, button, buttons):
+        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(20, y), QPointF(20, y), button, buttons, modifier))
+    send(QEvent.MouseButtonPress, 30, Qt.LeftButton, Qt.LeftButton)
+    send(QEvent.MouseMove, 30 + dy, Qt.NoButton, Qt.LeftButton)
+    if release:
+        send(QEvent.MouseButtonRelease, 30 + dy, Qt.LeftButton, Qt.NoButton)
+
+
+def test_one_scroll_notch_is_a_step_you_can_see(qapp):
+    k = Knob("Low", -6.0, 6.0, 0.0, 1, "dB", step=0.5, fine=0.1)
+    seen = _collect(k.valueChanged)
+    _wheel(k._dial)
+    assert k.value() == 0.5 and seen == [0.5]
+    _wheel(k._dial, -2)
+    assert k.value() == -0.5
+    _wheel(k._dial, 1, Qt.ShiftModifier)                        # Shift = fine
+    assert k.value() == -0.4
+    _wheel(k._dial, 0.5)                                        # touchpads send parts of a notch
+    _wheel(k._dial, 0.5)
+    assert k.value() == 0.1
+    for _ in range(40):
+        _wheel(k._dial)
+    assert k.value() == 6.0
+
+
+def test_scroll_steps_of_the_app_knobs_are_exact(panel):
+    freq = panel.knob("deess_freq_hz")
+    _wheel(freq._dial)
+    assert freq.value() == 7250.0
+    for field in KNOB_RANGES:
+        if field != "stereo_pct":
+            knob = panel.knob(field)
+            start = knob.value()
+            _wheel(knob._dial, -1 if start == knob.maximum else 1)
+            assert abs(knob.value() - start) >= (knob.maximum - knob.minimum) / 60, field
+
+
+def test_dragging_straight_up_or_down_turns_the_knob(qapp):
+    k = Knob("Low", -6.0, 6.0, 0.0, 1, "dB")
+    events = []
+    k.gestureStarted.connect(lambda: events.append("start"))
+    k.gestureEnded.connect(lambda: events.append("end"))
+    _drag(k._dial, 0)
+    assert k.value() == 0.0                                     # clicking does not make the value jump
+    events.clear()
+    _drag(k._dial, -50)                                         # up 50 px = a quarter of the range
+    assert k.value() == 3.0 and events == ["start", "end"]
+    _drag(k._dial, 100)
+    assert k.value() == -3.0
+    _drag(k._dial, -100, Qt.ShiftModifier)                      # Shift = ten times finer
+    assert k.value() == -2.4
+
+
+def test_a_burst_of_scrolling_is_one_undo_step(qapp):
+    k = Knob("Low", -6.0, 6.0, 0.0, 1, "dB", step=0.5, fine=0.1)
+    events = []
+    k.gestureStarted.connect(lambda: events.append("start"))
+    k.gestureEnded.connect(lambda: events.append("end"))
+    _wheel(k._dial)
+    _wheel(k._dial)
+    assert events == ["start"]
+    QApplication.sendEvent(k._dial, QEvent(QEvent.Leave))       # pointer moves away, e.g. to Undo
+    assert events == ["start", "end"]
+    _wheel(k._dial)
+    QTest.qWait(700)                                            # or the scrolling simply stops
+    assert events == ["start", "end", "start", "end"]
