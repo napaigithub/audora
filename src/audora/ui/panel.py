@@ -24,6 +24,14 @@ _KNOBS = {
 }
 
 
+# how far one scroll notch moves each knob: (normal, with Shift)
+_SCROLL_STEPS = {
+    "eq_low_db": (0.5, 0.1), "eq_mid_db": (0.5, 0.1), "eq_high_db": (0.5, 0.1), "presence_db": (0.5, 0.1),
+    "deess_amount_db": (0.5, 0.1), "deess_freq_hz": (250, 50), "compression_pct": (5, 1),
+    "character": (0.05, 0.01), "saturation": (0.05, 0.01), "loudness_lufs": (0.5, 0.1),
+}
+
+
 class MeterBar(QWidget):
     """A horizontal level bar with a number: "-9.2 LUFS" or "-1.0 dBTP"."""
 
@@ -71,7 +79,7 @@ class ControlPanel(QWidget):
         self._knobs: dict[str, Knob] = {}
         for field, (title, decimals, unit, default) in _KNOBS.items():
             lo, hi = KNOB_RANGES[field]
-            knob = Knob(title, lo, hi, default, decimals, unit)
+            knob = Knob(title, lo, hi, default, decimals, unit, *_SCROLL_STEPS[field])
             knob.valueChanged.connect(lambda _v: self._emit())
             knob.gestureStarted.connect(self.gestureStarted)
             knob.gestureEnded.connect(self.gestureEnded)

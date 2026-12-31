@@ -20,10 +20,13 @@ Windows may show a "protected your PC" warning because the app is not code-signe
 
 1. **Drop your tracks** into the window (WAV, MP3 or FLAC), or use **Add files…**. A folder works too.
 2. Pick a **style** (the highlighted button) and a **loudness**, or pick a saved **preset**.
-3. Press **Master** (this prepares the track), then **▶ Play**.
-4. **Move any knob while the song plays**: you hear the change at once. **Bypass** switches to your
+3. Press **▶ Play**.
+4. **Move any knob while the song plays**: you hear the change at once. To turn a knob, drag straight up
+   or down, or point at it and **scroll the mouse wheel** (hold **Shift** for fine steps; double-click
+   resets it). **Bypass** switches to your
    original, and **Gain Match** keeps the two at the same loudness so the louder one cannot fool you.
-5. **Export WAV** (24-bit) or **Export MP3**, and choose the folder. The export uses exactly the
+5. When it sounds right, press **Master** (bottom left).
+6. **Export WAV** (24-bit) or **Export MP3**, and choose the folder. The export uses exactly the
    knob settings you hear.
 
 ### The control panel
