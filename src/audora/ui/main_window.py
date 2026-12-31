@@ -22,6 +22,7 @@ from audora.ui.panel import ControlPanel
 
 QUICK_REFRESH_MS = 150          # after the last knob move: estimate the loudness change from 10 s
 SETTLE_REFRESH_MS = 700         # and then from the full 60 s, which is more accurate
+LIST_MIN_HEIGHT = 130           # four songs without scrolling
 TICK_MS = 50                    # meters, spectrum and position update at 20 Hz
 
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac"}
@@ -31,7 +32,7 @@ TARGET_CHOICES = (("Streaming (-14 LUFS)", TARGETS["streaming"]),
                   ("Loud (-9 LUFS)", TARGETS["loud"]))
 STYLESHEET = """
 QMainWindow, QWidget { background: #1d1f24; color: #e8e9ec; font-size: 13px; }
-QLabel#dropZone { border: 2px dashed #5b6070; border-radius: 10px; padding: 22px; color: #b8bcc8; }
+QLabel#dropZone { border: 2px dashed #5b6070; border-radius: 10px; padding: 8px; color: #b8bcc8; }
 QListWidget { background: #25282f; border: 1px solid #343842; border-radius: 6px; }
 QPushButton { background: #3a63d8; color: white; border: 0; border-radius: 6px; padding: 7px 14px; }
 QPushButton:disabled { background: #343842; color: #7b8090; }
@@ -130,10 +131,13 @@ class MainWindow(QMainWindow):
         self.drop_zone.files_dropped.connect(self.add_paths)
         self.add_button = QPushButton("Add files…")
         self.add_button.clicked.connect(self._browse)
-        layout.addWidget(self.drop_zone)
-        layout.addWidget(self.add_button, alignment=Qt.AlignLeft)
+        add_row = QHBoxLayout()                          # side by side: leaves height for the song list
+        add_row.addWidget(self.drop_zone, stretch=1)
+        add_row.addWidget(self.add_button)
+        layout.addLayout(add_row)
 
         self.track_list = QListWidget()
+        self.track_list.setMinimumHeight(LIST_MIN_HEIGHT)
         self.track_list.currentRowChanged.connect(self._on_row_changed)
         layout.addWidget(self.track_list, stretch=1)
 

@@ -386,3 +386,17 @@ def test_only_one_recalculation_runs_at_a_time_and_outdated_ones_are_cancelled(q
     assert _pump(qapp, 8.0, lambda: (4.0, 60.0) in finished)
     assert peak[0] == 1
     assert {v for v, _ in finished} == {4.0}                  # outdated positions were stopped, not finished
+
+
+def test_four_songs_are_visible_without_making_the_window_taller(qapp, window):
+    """The owner added 3 songs and saw only 2: the list was squeezed to under two rows."""
+    from PySide6.QtCore import QSize
+    for i in range(4):
+        window.track_list.addItem(f"song {i}.wav   -14.4 LUFS   0.0 dBTP")
+        window.track_list.item(i).setSizeHint(QSize(0, 31))     # a row as tall as on Windows 11
+    window.resize(1000, window.minimumSizeHint().height())      # the smallest the window can be
+    window.show()
+    qapp.processEvents()
+    last = window.track_list.visualItemRect(window.track_list.item(3))
+    assert last.bottom() < window.track_list.viewport().height()
+    assert window.minimumSizeHint().height() <= 915             # it was 913 before this change
