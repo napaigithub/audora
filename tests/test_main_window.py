@@ -400,3 +400,16 @@ def test_four_songs_are_visible_without_making_the_window_taller(qapp, window):
     last = window.track_list.visualItemRect(window.track_list.item(3))
     assert last.bottom() < window.track_list.viewport().height()
     assert window.minimumSizeHint().height() <= 915             # it was 913 before this change
+
+
+def test_master_is_the_big_button_at_the_bottom_left(qapp, window):
+    from PySide6.QtCore import QPoint
+    window.resize(1000, window.minimumSizeHint().height())
+    window.show()
+    qapp.processEvents()
+    corner = lambda w: w.mapTo(window, QPoint(0, 0))
+    master, export, bar = window.master_button, window.export_wav_button, window.progress_bar
+    assert corner(master).y() > corner(window.panel).y() + window.panel.height() - 1      # below the knobs
+    assert corner(master).x() < 30                                                        # at the left edge
+    assert master.height() >= export.height() + 8 and master.width() >= export.width()    # a bit bigger
+    assert abs(corner(bar).y() + bar.height() / 2 - (corner(master).y() + master.height() / 2)) <= 2

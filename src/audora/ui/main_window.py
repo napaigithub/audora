@@ -39,6 +39,7 @@ QPushButton:disabled { background: #343842; color: #7b8090; }
 QPushButton:checked { background: #2a9d6f; }
 QPushButton#styleButton { background: #343842; color: #c3c6cf; }
 QPushButton#styleButton:checked { background: #2a9d6f; color: white; font-weight: bold; }
+QPushButton#masterButton { font-size: 16px; font-weight: bold; padding: 11px 36px; }
 QProgressBar { border: 1px solid #343842; border-radius: 4px; text-align: center; }
 """
 
@@ -184,14 +185,6 @@ class MainWindow(QMainWindow):
         target_row.addStretch()
         layout.addLayout(target_row)
 
-        action_row = QHBoxLayout()
-        self.master_button = QPushButton("Master")
-        self.master_button.clicked.connect(self.start_mastering)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setValue(0)
-        action_row.addWidget(self.master_button)
-        action_row.addWidget(self.progress_bar, stretch=1)
-        layout.addLayout(action_row)
 
         transport = QHBoxLayout()
         self.play_button = QPushButton("▶ Play")
@@ -227,7 +220,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.readout)
         layout.addWidget(self.warnings_label)
 
+        self.master_button = QPushButton("Master")        # bottom left: the last step before exporting
+        self.master_button.setObjectName("masterButton")
+        self.master_button.clicked.connect(self.start_mastering)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setValue(0)
         export_row = QHBoxLayout()
+        export_row.addWidget(self.master_button)
+        export_row.addWidget(self.progress_bar, stretch=1)
         self.export_wav_button = QPushButton("Export WAV")
         self.export_wav_button.clicked.connect(lambda: self.export("wav"))
         self.export_mp3_button = QPushButton("Export MP3")
@@ -235,7 +235,6 @@ class MainWindow(QMainWindow):
         if not (mp3_supported() or shutil.which("ffmpeg")):
             self.export_mp3_button.setEnabled(False)
             self.export_mp3_button.setToolTip("No MP3 encoder found")
-        export_row.addStretch()
         export_row.addWidget(self.export_wav_button)
         export_row.addWidget(self.export_mp3_button)
         layout.addLayout(export_row)
