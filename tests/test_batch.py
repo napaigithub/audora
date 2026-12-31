@@ -19,7 +19,7 @@ def _song(path: Path, seed: int = 0, sr: int = 44100) -> Path:
 def test_batch_one_output_per_input(tmp_path):
     srcs = [_song(tmp_path / "in" / f"{n}.wav", seed=i) for i, n in enumerate("abc")]
     items = process_batch(srcs, tmp_path / "out", MasterSettings())
-    assert [i.output.name for i in items] == ["a_audora.wav", "b_audora.wav", "c_audora.wav"]
+    assert [i.output.name for i in items] == ["a_audora_Balanced_-14LUFS.wav", "b_audora_Balanced_-14LUFS.wav", "c_audora_Balanced_-14LUFS.wav"]
     assert all(isinstance(i, BatchItem) and i.error is None and i.result is not None for i in items)
     assert all(load_audio(i.output).sr == 44100 for i in items)
 
@@ -51,7 +51,7 @@ def test_unicode_and_spaces_in_name(tmp_path):
     src = _song(tmp_path / "my songs" / "mi canción ñ.wav")
     items = process_batch([src], tmp_path / "out dir", MasterSettings())
     assert items[0].error is None
-    assert items[0].output.name == "mi canción ñ_audora.wav" and items[0].output.exists()
+    assert items[0].output.name == "mi canción ñ_audora_Balanced_-14LUFS.wav" and items[0].output.exists()
 
 
 def test_never_overwrites_source_or_prior_output(tmp_path):
@@ -59,7 +59,7 @@ def test_never_overwrites_source_or_prior_output(tmp_path):
     before = src.read_bytes()
     first = process_batch([src], tmp_path, MasterSettings())[0]
     second = process_batch([src], tmp_path, MasterSettings())[0]
-    assert (first.output.name, second.output.name) == ("a_audora.wav", "a_audora_2.wav")
+    assert (first.output.name, second.output.name) == ("a_audora_Balanced_-14LUFS.wav", "a_audora_Balanced_-14LUFS_2.wav")
     assert src.read_bytes() == before
 
 
@@ -85,7 +85,7 @@ def test_cli_success_creates_output(tmp_path, capsys):
     src = _song(tmp_path / "a.wav")
     code = main(["master", str(src), "--out", str(tmp_path / "out"), "--style", "open", "--target", "loud"])
     assert code == 0
-    assert (tmp_path / "out" / "a_audora.wav").exists()
+    assert (tmp_path / "out" / "a_audora_Open_-9LUFS.wav").exists()          # --style open --target loud
     assert "a.wav" in capsys.readouterr().out
 
 

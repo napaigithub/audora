@@ -76,3 +76,13 @@ def test_mp3_from_high_sample_rate_is_resampled(tmp_path, sr, expected):
     save_mp3(x, p)
     y = load_audio(p)
     assert y.sr == expected and abs(y.duration_s - 2.0) < 0.15
+
+
+def test_output_path_with_a_tag(tmp_path):
+    folder = tmp_path / "my songs"
+    folder.mkdir()
+    src = folder / "ü track.wav"
+    first = output_path(src, folder, "wav", "_Balanced_-14LUFS")
+    assert first.name == "ü track_audora_Balanced_-14LUFS.wav"
+    first.write_bytes(b"")
+    assert output_path(src, folder, "wav", "_Balanced_-14LUFS").name == "ü track_audora_Balanced_-14LUFS_2.wav"

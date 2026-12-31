@@ -7,6 +7,8 @@ from typing import Callable, Sequence
 
 from audora.audio import Audio, load_audio, output_path, save_mp3, save_wav
 from audora.chain import MasterResult, MasterSettings, master
+from audora.loudness import integrated_lufs
+from audora.stream.tweaks import Tweaks, settings_tag
 
 _FORMATS = {"wav": save_wav, "mp3": save_mp3}
 
@@ -27,13 +29,15 @@ def process_batch(paths: Sequence[Path], out_dir: Path, settings: MasterSettings
         raise ValueError(f"Unknown export format {fmt!r}; choose one of {sorted(_FORMATS)}")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    target = integrated_lufs(reference) if reference is not None else settings.target_lufs
+    tag = settings_tag(settings.style, target, Tweaks())
     items: list[BatchItem] = []
     for done, path in enumerate(paths, start=1):
         item = BatchItem(source=Path(path))
         out = None
         try:
             result = master(load_audio(item.source), settings, reference)
-            out = output_path(item.source, out_dir, fmt)
+            out = output_path(item.source, out_dir, fmt, tag)
             _FORMATS[fmt](result.audio, out)
             item.output, item.result = out, result
         except Exception as exc:                     # one bad file must not stop the batch

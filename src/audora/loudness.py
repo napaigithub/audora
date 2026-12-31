@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from scipy.signal import resample_poly, sosfilt
+from scipy.signal import firwin, resample_poly, sosfilt
 
 from audora.audio import Audio
 
 _ABS_GATE_LUFS = -70.0
 _TP_CHUNK = 1 << 18          # frames per oversampling chunk (bounds memory on long files)
+# the 4x anti-imaging filter `resample_poly(x, 4, 1)` would design itself on every call (this is its design)
+_TP_WINDOW = firwin(2 * 10 * 4 + 1, 1.0 / 4, window=("kaiser", 5.0))
+_TP_THREADS = max(1, min(4, os.cpu_count() or 1))
 _TP_PAD = 512                # extra frames each side so chunk edges match the whole-signal result
 
 
@@ -84,23 +89,43 @@ def loudness_range_lu(audio: Audio) -> float:
     return float(np.percentile(values, 95) - np.percentile(values, 10))
 
 
-def true_peak_envelope(x: np.ndarray) -> np.ndarray:
-    """Per original frame i: the largest |value| over all channels of the 4x-oversampled signal
-    in [i, i+1). Shape (frames,). Processed in chunks to bound memory."""
+def _oversampled_chunks(x: np.ndarray):
+    """Yield (start, end, |4x oversampled signal| for frames start..end) chunk by chunk (bounds memory)."""
     n = x.shape[0]
-    env = np.empty(n)
     for start in range(0, n, _TP_CHUNK):
         end = min(start + _TP_CHUNK, n)
         lo = max(0, start - _TP_PAD)
         hi = min(n, end + _TP_PAD)
-        up = resample_poly(x[lo:hi].astype(np.float64), 4, 1, axis=0)
-        group = np.abs(up[4 * (start - lo): 4 * (end - lo)]).reshape(end - start, 4, -1)
-        env[start:end] = np.maximum(group.max(axis=(1, 2)), np.abs(x[start:end]).max(axis=1))
+        up = resample_poly(x[lo:hi].astype(np.float64), 4, 1, axis=0, window=_TP_WINDOW.copy())   # (scipy scales its filter in place)
+        yield start, end, np.abs(up[4 * (start - lo): 4 * (end - lo)])
+
+
+def true_peak_envelope(x: np.ndarray) -> np.ndarray:
+    """Per original frame i: the largest |value| over all channels of the 4x-oversampled signal
+    in [i, i+1). Shape (frames,). Processed in chunks to bound memory."""
+    env = np.empty(x.shape[0])
+    for start, end, mag in _oversampled_chunks(x):
+        env[start:end] = np.maximum(mag.reshape(end - start, -1).max(axis=1), np.abs(x[start:end]).max(axis=1))
     return env
+
+
+def _chunk_peak(x: np.ndarray, start: int) -> float:
+    end = min(start + _TP_CHUNK, x.shape[0])
+    lo, hi = max(0, start - _TP_PAD), min(x.shape[0], end + _TP_PAD)
+    up = resample_poly(x[lo:hi].astype(np.float64), 4, 1, axis=0, window=_TP_WINDOW.copy())
+    return float(np.abs(up[4 * (start - lo): 4 * (end - lo)]).max())
 
 
 def true_peak_dbtp(audio: Audio) -> float:
     if audio.frames == 0:
         return float("-inf")
-    peak = float(true_peak_envelope(audio.samples).max())
+    x = audio.samples
+    peak = float(np.abs(x).max())
+    starts = range(0, x.shape[0], _TP_CHUNK)
+    workers = min(_TP_THREADS, len(starts))
+    if workers > 1:                       # the filtering releases the GIL: long files use every core
+        with ThreadPoolExecutor(workers) as pool:
+            peak = max([peak, *pool.map(lambda s: _chunk_peak(x, s), starts)])
+    else:
+        peak = max([peak, *(_chunk_peak(x, s) for s in starts)])
     return 20 * math.log10(peak) if peak > 0 else float("-inf")

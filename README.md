@@ -3,8 +3,9 @@
 Local mastering for Suno tracks. Drop in a finished song, choose a style and a loudness, listen to a
 fair before/after, and export a mastered file. Everything runs on your own computer: nothing is uploaded.
 
-Your original files are never changed. Masters are saved next to the original (or wherever you choose)
-as `<name>_audora.wav`.
+Your original files are never changed. Masters are saved next to the original (or wherever you choose),
+named after what you chose, e.g. `<name>_audora_Balanced_-14LUFS.wav`. If you also moved any of the
+tone knobs, `_custom` is added (`<name>_audora_Balanced_-14LUFS_custom.wav`).
 
 ## Get the Windows app
 
@@ -18,14 +19,35 @@ Windows may show a "protected your PC" warning because the app is not code-signe
 ## Using it
 
 1. **Drop your tracks** into the window (WAV, MP3 or FLAC), or use **Add files…**. A folder works too.
-2. Pick a **style** and a **loudness**.
-3. Press **Master**.
-4. Press **Preview A/B** and use **Switch A/B** to hear the original and the master. The two are
-   played at the same loudness, so the louder one cannot fool you.
-5. **Export WAV** (24-bit) or **Export MP3**, and choose the folder.
+2. Pick a **style** (the highlighted button) and a **loudness**, or pick a saved **preset**.
+3. Press **Master** (this prepares the track), then **▶ Play**.
+4. **Move any knob while the song plays**: you hear the change at once. **Bypass** switches to your
+   original, and **Gain Match** keeps the two at the same loudness so the louder one cannot fool you.
+5. **Export WAV** (24-bit) or **Export MP3**, and choose the folder. The export uses exactly the
+   knob settings you hear.
 
-Changing the style, the loudness or the reference throws away the old masters, so you always export
-what the screen describes.
+### The control panel
+
+| Control | What it does |
+|---|---|
+| **Equalizer: Low / Mid / High** | ±6 dB shelves and a mid bell (about 120 Hz, 600 Hz, 6 kHz). |
+| **Presence** | 0 to +6 dB around 3 kHz: vocals closer and clearer. |
+| **De-esser: Amount / Frequency** | Tames "s" sounds and harsh edges; the frequency picks where (4–10 kHz). |
+| **Stereo field: Focus ↔ Wide** | −100% (narrower, bass stays centred) to +100% (wider). |
+| **Dynamics: Compression** | Less (open) to more (glued) compression. The compressor makes up its own level loss, so moving it does not change the tone. |
+| **Dynamics: Character** | How fast and punchy the compressor feels. |
+| **Dynamics: Saturation** | Subtle warmth (positive) to cleaner (negative). |
+| **Loudness** | −30 to −5 LUFS, with live loudness and true-peak meters. |
+| **↶ ↷ Reset** | Undo and redo every knob move; Reset puts all knobs back to neutral. |
+
+Every knob starts at neutral, and the numbers above are **starting values**: tune them by ear.
+The spectrum display shows what you are hearing.
+
+**No sound card or speakers?** AUDORA then says "Live playback unavailable…" under the transport. You can
+still master and export; only the live listening is off.
+
+Changing the style or the loudness re-prepares the track, so you always export what
+the screen describes.
 
 ### Styles
 
@@ -46,11 +68,11 @@ what the screen describes.
 
 The peak ceiling is -1 dBTP, and AUDORA never exceeds it.
 
-### Reference track
+### Presets
 
-**Reference…** lets you pick a song you love. AUDORA matches its tonal balance and its loudness
-(the loudness choice is then ignored). EQ moves are still limited to ±3 dB, so a very different
-reference will not wreck your track.
+**Save preset…** remembers the style, the loudness and the selected track's knobs under a name. Pick it
+from the **Presets** list to apply it to the selected track (the style and loudness apply to every
+track). Saving with the same name replaces it. Presets are small files in `%APPDATA%\AUDORA\presets`.
 
 ### What AUDORA looks out for in Suno tracks
 
@@ -70,7 +92,7 @@ Command line (no window):
 
 ```bash
 audora master "my song.wav" --style warm --target louder --format wav
-audora master a.wav b.wav --out masters --reference "song i love.wav"
+audora master a.wav b.wav --out masters --reference "song i love.wav"   # match a song (command line only)
 ```
 
 Headless self-check (also run by the Windows build against the packaged app):

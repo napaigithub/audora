@@ -15,6 +15,9 @@ import numpy as np
 
 from audora.audio import Audio, load_audio, save_wav
 from audora.chain import MasterSettings, master
+from audora.stream.chain import StreamChain, render_chain
+from audora.stream.plan import build_plan
+from audora.stream.tweaks import Tweaks
 
 
 def _synthetic_song(seconds: float = 8.0, sr: int = 44100) -> Audio:
@@ -61,6 +64,11 @@ def run_selftest() -> int:
         check("wav round trip", back.sr == song.sr and back.samples.shape == result.audio.samples.shape,
               f"{back.sr} Hz, {back.samples.shape[0]} frames")
 
+        short = Audio(song.samples[:3 * song.sr], song.sr)         # the live engine, run as the player runs it
+        streamed = render_chain(StreamChain(build_plan(short, settings), Tweaks(), gain_db=3.0), short, chunk=1024)
+        check("stream render", streamed.frames == short.frames and bool(np.isfinite(streamed.samples).all()),
+              f"{streamed.frames} frames through the live engine")
+
         try:
             from audora.ui import main_window  # noqa: F401  (imports Qt; opens no window)
             check("window libraries", True, "available")
@@ -68,6 +76,16 @@ def run_selftest() -> int:
             check("window libraries", not getattr(sys, "frozen", False), f"unavailable ({exc})")
     except Exception as exc:                              # any crash is a failed self-test
         check("run", False, f"{type(exc).__name__}: {exc}")
+
+    try:                                                  # informational: a PC without speakers is not a broken app
+        from audora.play import output
+        sound, message = output.open_output(44100, 2)
+        if sound is not None:
+            lines.append("  INFO  audio output: available")
+        else:
+            lines.append(f"  INFO  audio output: unavailable ({message})")
+    except Exception as exc:
+        lines.append(f"  INFO  audio output: unavailable ({type(exc).__name__}: {exc})")
 
     lines.append("RESULT: PASS" if ok else "RESULT: FAIL")
     report = "\n".join(lines)

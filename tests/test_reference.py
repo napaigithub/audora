@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import audora.chain as chain
+import audora.stream.plan as plan
 from audora.analysis import analyze
 from audora.audio import save_wav
 from audora.chain import MasterSettings, master
@@ -28,14 +28,14 @@ def test_reference_pulls_tone_toward_reference():
 
 def test_reference_eq_still_capped(monkeypatch):
     seen = []
-    original_plan = chain.plan_eq
+    original_plan = plan.plan_eq
 
     def spy(analysis, target_db, strength=0.5):
         bands = original_plan(analysis, target_db, strength)
         seen.append((target_db, bands))
         return bands
 
-    monkeypatch.setattr(chain, "plan_eq", spy)
+    monkeypatch.setattr(plan, "plan_eq", spy)
     extreme = _bright(shelf_db=30.0)
     master(fake_song(15.0, seed=32), reference=extreme)
     target_db, bands = seen[0]

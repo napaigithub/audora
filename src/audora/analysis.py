@@ -8,7 +8,8 @@ import numpy as np
 from scipy.signal import welch
 
 from audora.audio import Audio
-from audora.loudness import integrated_lufs, loudness_range_lu, true_peak_dbtp
+from audora.loudness import integrated_lufs, loudness_range_lu
+from audora.loudness import true_peak_dbtp as _true_peak_dbtp
 
 BAND_CENTERS_HZ = (60, 150, 400, 1000, 2500, 6000, 12000)
 
@@ -68,7 +69,8 @@ def _detect_bandwidth(freqs: np.ndarray, psd: np.ndarray, sr: int) -> float | No
     return None
 
 
-def analyze(audio: Audio) -> Analysis:
+def analyze(audio: Audio, true_peak_dbtp: float | None = None) -> Analysis:
+    """`true_peak_dbtp` may be given when the caller has already measured it (it is the slowest measurement)."""
     lufs = integrated_lufs(audio)
     if lufs == float("-inf"):
         raise ValueError("Track too short or silent")
@@ -102,7 +104,7 @@ def analyze(audio: Audio) -> Analysis:
         sr=audio.sr,
         loudness_lufs=lufs,
         lra_lu=loudness_range_lu(audio),
-        true_peak_dbtp=true_peak_dbtp(audio),
+        true_peak_dbtp=_true_peak_dbtp(audio) if true_peak_dbtp is None else true_peak_dbtp,
         crest_db=crest,
         bandwidth_hz=_detect_bandwidth(freqs, psd, audio.sr),
         band_db=band_db,
