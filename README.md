@@ -73,8 +73,12 @@ The peak ceiling is -1 dBTP, and AUDORA never exceeds it.
 
 ### Presets
 
-**Save preset…** remembers the style, the loudness and the selected track's knobs under a name. Pick it
-from the **Presets** list to apply it to the selected track (the style and loudness apply to every
+The **Presets** list starts with ready-made settings for Pop, Rock, Hip-hop / Trap, EDM, R&B, Country,
+Acoustic and Lo-fi. They are starting points: adjust them by ear. Some of them raise the loudness, and
+the -9 LUFS ones (Hip-hop / Trap, EDM) need heavy limiting on quieter songs.
+
+**Save preset…** remembers the style, the loudness and the selected track's knobs under a name, listed
+below the genres. Pick a preset from the **Presets** list to apply it to the selected track (the style and loudness apply to every
 track). Saving with the same name replaces it. Presets are small files in `%APPDATA%\AUDORA\presets`.
 
 ### What AUDORA looks out for in Suno tracks

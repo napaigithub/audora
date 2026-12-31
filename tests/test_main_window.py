@@ -413,3 +413,34 @@ def test_master_is_the_big_button_at_the_bottom_left(qapp, window):
     assert corner(master).x() < 30                                                        # at the left edge
     assert master.height() >= export.height() + 8 and master.width() >= export.width()    # a bit bigger
     assert abs(corner(bar).y() + bar.height() / 2 - (corner(master).y() + master.height() / 2)) <= 2
+
+
+def _pick_preset(window, row):
+    window.preset_combo.setCurrentIndex(row)
+    window.preset_combo.activated.emit(row)
+
+
+def test_picking_a_genre_preset_sets_style_loudness_and_knobs(qapp, window, tmp_path):
+    from audora.presets import GENRE_PRESETS
+    window.presets_dir = tmp_path / "presets"                   # no saved presets yet
+    window.add_paths([_track(tmp_path)])
+    _settle(qapp, window)
+    rock = next(p for p in GENRE_PRESETS if p.name == "Rock")
+    _pick_preset(window, window.preset_combo.findText("Rock"))
+    assert window.style_buttons[rock.style.capitalize()].isChecked()
+    assert window.controller.settings.target_lufs == rock.target_lufs
+    assert window.controller.items[0].tweaks == rock.tweaks
+    assert window.panel.knob("eq_low_db").value() == rock.tweaks.eq_low_db
+
+
+def test_your_own_preset_may_share_a_genre_name(qapp, window, tmp_path):
+    window.presets_dir = tmp_path / "presets"
+    window.add_paths([_track(tmp_path)])
+    _settle(qapp, window)
+    window.controller.set_tweaks(0, Tweaks(presence_db=3.5))
+    window.save_preset_as("Pop")
+    mine = window.preset_combo.currentIndex()
+    assert mine > window.preset_combo.findText("Lo-fi")         # yours is listed after the genres, and selected
+    window.controller.set_tweaks(0, Tweaks())
+    _pick_preset(window, mine)
+    assert window.controller.items[0].tweaks == Tweaks(presence_db=3.5)

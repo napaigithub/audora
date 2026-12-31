@@ -51,3 +51,16 @@ def test_out_of_range_knobs_in_a_hand_edited_file_are_clamped(tmp_path):
 
 def test_a_missing_folder_lists_nothing(tmp_path):
     assert list_presets(tmp_path / "nope") == []
+
+
+def test_there_is_a_ready_made_preset_for_each_genre():
+    from audora.presets import GENRE_PRESETS
+    from audora.styles import STYLES
+
+    names = [p.name for p in GENRE_PRESETS]
+    assert names == ["Pop", "Rock", "Hip-hop / Trap", "EDM", "R&B", "Country", "Acoustic", "Lo-fi"]
+    for p in GENRE_PRESETS:
+        assert p.style in STYLES and p.target_lufs in (-14.0, -11.0, -9.0), p.name
+        assert p.tweaks == p.tweaks.clamped() and p.tweaks.loudness_lufs is None, p.name
+        assert not p.tweaks.is_default, p.name
+    assert len({(p.style, p.target_lufs, p.tweaks) for p in GENRE_PRESETS}) == len(GENRE_PRESETS)

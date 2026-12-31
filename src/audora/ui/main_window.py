@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDoubleSpinBox, QFileDia
 from audora.audio import load_audio, mp3_supported
 from audora.play.output import AudioOutput, open_output
 from audora.play.player import LivePlayer
-from audora.presets import default_folder, list_presets, load_preset, save_preset
+from audora.presets import GENRE_PRESETS, Preset, default_folder, list_presets, load_preset, save_preset
 from audora.stream.tweaks import Tweaks
 from audora.styles import TARGETS
 from audora.ui.controller import AppController, TrackItem
@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
         style_row.addStretch()
         self.preset_combo = QComboBox()
         self.preset_combo.setMinimumWidth(160)
-        self.preset_combo.setToolTip("Apply a saved preset to the selected track")
+        self.preset_combo.setToolTip("Apply a genre or saved preset to the selected track")
         self.preset_combo.activated.connect(self._apply_preset)
         self.save_preset_button = QPushButton("Save preset…")
         self.save_preset_button.clicked.connect(self._ask_preset_name)
@@ -332,10 +332,17 @@ class MainWindow(QMainWindow):
     def _reload_presets(self, select: str | None = None) -> None:
         self.preset_combo.clear()
         self.preset_combo.addItem("Presets…", None)
-        for name, path in list_presets(self._presets_dir):
+        for preset in GENRE_PRESETS:
+            self.preset_combo.addItem(preset.name, preset)
+        saved = list_presets(self._presets_dir)
+        if saved:
+            self.preset_combo.insertSeparator(self.preset_combo.count())    # yours, below the genres
+        chosen = 0
+        for name, path in saved:
             self.preset_combo.addItem(name, path)
-        if select is not None:
-            self.preset_combo.setCurrentIndex(max(self.preset_combo.findText(select), 0))
+            if name == select:
+                chosen = self.preset_combo.count() - 1
+        self.preset_combo.setCurrentIndex(chosen)
 
     def _ask_preset_name(self) -> None:
         name, ok = QInputDialog.getText(self, "Save preset", "Name for this preset:")
@@ -356,11 +363,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Saved preset \"{name.strip()}\".")
 
     def _apply_preset(self, combo_index: int) -> None:
-        path = self.preset_combo.itemData(combo_index)
-        if path is None:
+        chosen = self.preset_combo.itemData(combo_index)
+        if chosen is None:
             return
         try:
-            preset = load_preset(path)
+            preset = chosen if isinstance(chosen, Preset) else load_preset(chosen)
         except ValueError as exc:
             self.warnings_label.setText(str(exc))
             return

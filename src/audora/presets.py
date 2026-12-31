@@ -20,6 +20,26 @@ class Preset:
     tweaks: Tweaks
 
 
+# Ready-made starting points for common genres (tune by ear). The knobs keep their neutral loudness:
+# each preset's loudness is the app-wide choice.
+GENRE_PRESETS = (
+    Preset("Pop", "balanced", -11.0, Tweaks(eq_low_db=0.5, eq_high_db=1.0, presence_db=1.0,
+                                            deess_amount_db=2.0, stereo_pct=10, compression_pct=15)),
+    Preset("Rock", "balanced", -11.0, Tweaks(eq_low_db=1.0, eq_mid_db=0.5, presence_db=1.0,
+                                             compression_pct=20, character=0.3, saturation=0.2)),
+    Preset("Hip-hop / Trap", "warm", -9.0, Tweaks(eq_low_db=2.0, eq_mid_db=-0.5, eq_high_db=0.5,
+                                                  compression_pct=20, character=0.3)),
+    Preset("EDM", "open", -9.0, Tweaks(eq_low_db=1.5, eq_high_db=1.0, stereo_pct=20, compression_pct=25)),
+    Preset("R&B", "warm", -11.0, Tweaks(eq_low_db=1.0, presence_db=0.5, deess_amount_db=2.0,
+                                        compression_pct=10, character=-0.2, saturation=0.1)),
+    Preset("Country", "balanced", -11.0, Tweaks(eq_mid_db=0.5, eq_high_db=0.5, presence_db=1.5,
+                                                deess_amount_db=1.5, compression_pct=5)),
+    Preset("Acoustic", "open", -14.0, Tweaks(eq_high_db=0.5, presence_db=0.5, compression_pct=-30,
+                                             character=-0.3)),
+    Preset("Lo-fi", "warm", -14.0, Tweaks(eq_low_db=1.0, eq_high_db=-2.0, stereo_pct=-10, saturation=0.4)),
+)
+
+
 def default_folder() -> Path:
     base = os.environ.get("APPDATA")                    # Windows: the user's roaming profile
     return Path(base) / "AUDORA" / "presets" if base else Path.home() / ".audora" / "presets"
